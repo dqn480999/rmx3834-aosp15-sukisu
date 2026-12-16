@@ -1,0 +1,72 @@
+Работа с ПК: защищённый SSH-терминал и передача файлов (RMX3834)
+================================================================
+
+Что сделано:
+  - На телефоне в Kali chroot поднят OpenSSH-сервер (порт 2222).
+  - По умолчанию слушает ТОЛЬКО 127.0.0.1 внутри телефона.
+    С ПК доступ идёт через USB-туннель ADB:
+      adb forward tcp:2222 tcp:2222
+    То есть трафик не выходит в Wi-Fi/интернет.
+  - Авторизация ТОЛЬКО по SSH-ключам (ed25519). Вход по паролю полностью
+    отключён (PasswordAuthentication no, KbdInteractiveAuthentication no,
+    UsePAM no, PermitEmptyPasswords no).
+  - PermitRootLogin prohibit-password, MaxAuthTries 3, MaxSessions 4,
+    LoginGraceTime 20, AllowTcpForwarding no, AllowAgentForwarding no,
+    X11Forwarding no, PermitTunnel no, GatewayPorts no.
+  - Host-ключ ed25519 сгенерирован на телефоне.
+  - Автозапуск локального портала при загрузке:
+    /data/adb/service.d/98-pc-portal.sh (лог /data/local/tmp/pc_portal.log).
+  - Внутри SSH доступны: Kali Linux (все инструменты), /sdcard (файлы телефона),
+    /system (Android). SFTP/SCP работают через внутренний sftp (internal-sftp).
+
+Команды на ПК (установлен helper /home/daqn4809/.local/bin/phone-ctl):
+  phone-ctl setup                 # создать ключ ПК, добавить на телефон, поднять портал, проброс
+  phone-ctl connect               # SSH-терминал в Kali на телефоне (через USB)
+  phone-ctl shell "id; uname -a"  # выполнить команду на телефоне
+  phone-ctl sftp                  # интерактивный SFTP
+  phone-ctl push file.bin         # загрузить файл на телефон (по умолчанию /sdcard/Download/)
+  phone-ctl push file.bin /sdcard/Documents/file.bin
+  phone-ctl pull /sdcard/Download/file.bin ./
+  phone-ctl status                # статус портала, портов и ключей
+  phone-ctl stop                  # остановить SSH и закрыть проброс
+  phone-ctl lan                   # ЯВНО включить доступ по Wi-Fi (только ключи)
+  phone-ctl local                 # вернуть доступ только через USB (127.0.0.1)
+  phone-ctl key                   # путь к ключу ПК и его отпечаток
+
+Ключ ПК:
+  ~/.ssh/id_ed25519_phone (приватный, хранится только на ПК)
+  ~/.ssh/known_hosts_phone (отпечаток host-ключа телефона)
+
+Управление ключами на телефоне (root):
+  /data/adb/bin/pc-portal status
+  /data/adb/bin/pc-portal add-key "<публичный ключ>"   # или из stdin
+  /data/adb/bin/pc-portal list-keys
+  /data/adb/bin/pc-portal del-key <номер>
+  /data/adb/bin/pc-portal fingerprint
+  /data/adb/bin/pc-portal start [local|lan]
+  /data/adb/bin/pc-portal stop
+
+Безопасность:
+  - Пароли отключены: без приватного ключа вход невозможен (проверено:
+    "Permission denied (publickey)").
+  - LAN-режим включается только вручную командой phone-ctl lan / pc-portal start lan
+    и слушает конкретный Wi-Fi IP (не мобильную сеть). После работы выключи:
+    phone-ctl local или phone-ctl stop.
+  - Для LAN-режима можно не открывать порт в интернет: он доступен только в
+    локальной сети; не делай port-forward на роутере.
+  - При компрометации ПК удали его ключ: pc-portal list-keys / del-key N,
+    затем перезапусти портал: pc-portal restart local.
+  - Для смены host-ключа удали /data/local/nhsystem/kali-arm64/etc/ssh/ssh_host_ed25519_key*
+    и перезапусти портал (на ПК удали ~/.ssh/known_hosts_phone).
+
+Логи:
+  /data/local/tmp/pc_portal.log
+  /data/local/nhsystem/kali-arm64/var/log/pc-portal-sshd.log (внутри Kali: /var/log/pc-portal-sshd.log)
+
+Быстрый старт с ПК:
+  1) Подключи телефон по USB (ADB включён).
+  2) phone-ctl connect
+  Или без helper:
+     adb forward tcp:2222 tcp:2222
+     ssh -i ~/.ssh/id_ed25519_phone -p 2222 root@127.0.0.1
+     scp -i ~/.ssh/id_ed25519_phone -P 2222 file root@127.0.0.1:/sdcard/Download/

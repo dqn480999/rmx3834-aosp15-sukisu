@@ -1,0 +1,308 @@
+#!/system/bin/sh
+# pc-portal - безопасный SSH/SFTP доступ к телефону (Kali chroot) с ПК
+# Только авторизация по ключам (пароли отключены). По умолчанию слушает только 127.0.0.1
+# (доступ с ПК через USB: adb forward tcp:2222 tcp:2222).
+# LAN-режим включается только явно: pc-portal start lan (слушает Wi-Fi IP, только ключи).
+
+R=/data/local/nhsystem/kali-arm64
+BB=/data/adb/ksu/bin/busybox
+PORT=2222
+CFG=$R/etc/ssh/sshd_config_portal
+PIDFILE=$R/run/sshd-portal.pid
+MODE_FILE=$R/run/pc-portal.mode
+LOG=/data/local/tmp/pc_portal.log
+KEYDIR=$R/root/.ssh
+AUTH=$KEYDIR/authorized_keys
+HOSTKEY=$R/etc/ssh/ssh_host_ed25519_key
+
+kali() {
+  "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 /bin/sh -c "$1"
+}
+
+log() { echo "$*" >> "$LOG"; }
+
+ensure_bind() {
+  # $1 = android source, $2 = relative target inside rootfs
+  src=$1; rel=$2; tgt=$R/$rel
+  mkdir -p "$tgt" 2>/dev/null
+  if ! grep -q " $tgt " /proc/self/mountinfo 2>/dev/null; then
+    mount --bind "$src" "$tgt" 2>>"$LOG" && {
+      mount --make-private "$tgt" 2>/dev/null
+      log "mounted $src -> $tgt"
+    }
+  fi
+}
+
+ensure_dev() {
+  tgt=$R/dev
+  mkdir -p "$tgt" 2>/dev/null
+  # never bind Android /dev (has binderfs submounts; shared propagation can break it).
+  # Use an isolated tmpfs for the chroot with only safe device nodes.
+  if [ "$(awk -v t="$tgt" '$5==t && $0 ~ / - tmpfs / {print 1; exit}' /proc/self/mountinfo 2>/dev/null)" != "1" ]; then
+    mount --make-private "$tgt" 2>/dev/null
+    mount -t tmpfs -o mode=755,size=64m tmpfs "$tgt" 2>>"$LOG" || true
+    log "mounted private tmpfs on $tgt"
+  fi
+  mkdir -p "$tgt/pts" "$tgt/shm" 2>/dev/null
+  [ -e "$tgt/null" ] || mknod -m 666 "$tgt/null" c 1 3 2>/dev/null
+  [ -e "$tgt/zero" ] || mknod -m 666 "$tgt/zero" c 1 5 2>/dev/null
+  [ -e "$tgt/full" ] || mknod -m 666 "$tgt/full" c 1 7 2>/dev/null
+  [ -e "$tgt/random" ] || mknod -m 666 "$tgt/random" c 1 8 2>/dev/null
+  [ -e "$tgt/urandom" ] || mknod -m 666 "$tgt/urandom" c 1 9 2>/dev/null
+  [ -e "$tgt/tty" ] || mknod -m 666 "$tgt/tty" c 5 0 2>/dev/null
+  [ -e "$tgt/ptmx" ] || mknod -m 666 "$tgt/ptmx" c 5 2 2>/dev/null
+  if [ "$(awk -v t="$tgt/pts" '$5==t && $0 ~ / - devpts / {print 1; exit}' /proc/self/mountinfo 2>/dev/null)" != "1" ]; then
+    mount --make-private "$tgt/pts" 2>/dev/null
+    mount -t devpts -o mode=620,ptmxmode=666 devpts "$tgt/pts" 2>>"$LOG" || true
+  fi
+  chmod 1777 "$tgt/shm" 2>/dev/null
+}
+
+ensure_env() {
+  ensure_bind /proc proc
+  ensure_bind /sys sys
+  ensure_bind /sdcard sdcard
+  ensure_dev
+  mkdir -p "$R/run/sshd" "$R/var/empty" "$R/var/log" "$KEYDIR" 2>/dev/null
+  chmod 755 "$R/run/sshd" "$R/var/empty" 2>/dev/null
+  chmod 700 "$KEYDIR" 2>/dev/null
+  touch "$AUTH" 2>/dev/null
+  chmod 600 "$AUTH" 2>/dev/null
+  chown -R root:root "$KEYDIR" 2>/dev/null
+  if [ ! -f "$HOSTKEY" ]; then
+    kali "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key -C 'rmx3834-pc-portal'" >> "$LOG" 2>&1
+    chmod 600 "$HOSTKEY" 2>/dev/null
+    chmod 644 "$HOSTKEY.pub" 2>/dev/null
+    log "generated ed25519 host key"
+  fi
+  # guarantee key-only auth in main sshd config too (defense in depth)
+  if [ -f "$R/etc/ssh/sshd_config" ]; then
+    if ! grep -q "^# pc-portal hardening" "$R/etc/ssh/sshd_config"; then
+      cat >> "$R/etc/ssh/sshd_config" <<'HARDEN'
+# pc-portal hardening
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+HARDEN
+    fi
+  fi
+}
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+wlan_ip() {
+  ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1
+}
+
+write_config() {
+  # $1 = local | lan
+  mode=$1
+  {
+    echo "# pc-portal sshd config (key-only, no passwords)"
+    echo "Port $PORT"
+    echo "AddressFamily inet"
+    echo "ListenAddress 127.0.0.1"
+    if [ "$mode" = "lan" ]; then
+      ip=$(wlan_ip)
+      [ -n "$ip" ] && echo "ListenAddress $ip"
+    fi
+    cat <<'CFG'
+HostKey /etc/ssh/ssh_host_ed25519_key
+PidFile /run/sshd-portal.pid
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+AuthorizedKeysFile /root/.ssh/authorized_keys
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
+UsePAM no
+UseDNS no
+PrintMotd no
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+GatewayPorts no
+PermitTunnel no
+PermitUserEnvironment no
+MaxAuthTries 3
+MaxSessions 4
+LoginGraceTime 20
+ClientAliveInterval 300
+ClientAliveCountMax 2
+StrictModes yes
+Subsystem sftp internal-sftp
+CFG
+  } > "$CFG"
+  chmod 600 "$CFG" 2>/dev/null
+}
+
+stop_sshd() {
+  if is_running; then
+    pid=$(cat "$PIDFILE" 2>/dev/null)
+    kill "$pid" 2>/dev/null
+    i=0
+    while [ $i -lt 20 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+    kill -9 "$pid" 2>/dev/null
+    log "stopped sshd pid=$pid"
+  fi
+  rm -f "$PIDFILE"
+}
+
+start_sshd() {
+  mode=$1
+  ensure_env
+  ip_wlan=$(wlan_ip)
+  if [ "$mode" = "lan" ] && [ -z "$ip_wlan" ]; then
+    echo "Ошибка: Wi-Fi (wlan0) не подключён, LAN-режим невозможен"
+    return 1
+  fi
+  write_config "$mode"
+  stop_sshd
+  kali "/usr/sbin/sshd -f /etc/ssh/sshd_config_portal -E /var/log/pc-portal-sshd.log"
+  rc=$?
+  sleep 1
+  if is_running; then
+    echo "$mode" > "$MODE_FILE"
+    log "started mode=$mode port=$PORT $(date)"
+    return 0
+  else
+    echo "Ошибка запуска sshd (rc=$rc). Лог: /var/log/pc-portal-sshd.log (в Kali)"
+    tail -n 8 "$R/var/log/pc-portal-sshd.log" 2>/dev/null
+    return 1
+  fi
+}
+
+cmd_start() {
+  mode=${1:-local}
+  case "$mode" in local|lan) ;; *) echo "Использование: pc-portal start [local|lan]"; return 1;; esac
+  if is_running; then
+    cur=$(cat "$MODE_FILE" 2>/dev/null)
+    if [ "$cur" = "$mode" ]; then
+      echo "SSH уже запущен (режим $mode, порт $PORT)"
+      show_summary "$mode"
+      return 0
+    fi
+    stop_sshd
+  fi
+  start_sshd "$mode" || return 1
+  show_summary "$mode"
+}
+
+show_summary() {
+  mode=$1
+  echo "SSH-портал запущен (режим $mode, порт $PORT, только ключи, пароли отключены)"
+  fp=$(kali "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null" | awk '{print $2}')
+  [ -n "$fp" ] && echo "Отпечаток host-ключа: $fp"
+  if [ "$mode" = "lan" ]; then
+    ip=$(wlan_ip)
+    echo "LAN: ssh -p $PORT root@$ip   (SFTP/SCP так же, ключ обязателен)"
+    echo "Внимание: порт доступен в локальной сети, пока портал запущен. Выключить: pc-portal stop"
+  else
+    echo "USB: на ПК выполни: adb forward tcp:$PORT tcp:$PORT"
+    echo "     затем: ssh -p $PORT -i <ключ> root@127.0.0.1"
+    echo "     или просто: phone-ctl connect (на ПК)"
+  fi
+}
+
+cmd_stop() {
+  stop_sshd
+  rm -f "$MODE_FILE"
+  echo "SSH-портал остановлен"
+}
+
+cmd_status() {
+  if is_running; then
+    mode=$(cat "$MODE_FILE" 2>/dev/null)
+    echo "status: running (pid $(cat "$PIDFILE"), mode ${mode:-unknown}, port $PORT)"
+    grep -E "^(ListenAddress|Port|PasswordAuthentication|PermitRootLogin|PubkeyAuthentication|AllowTcpForwarding|MaxAuthTries)" "$CFG" 2>/dev/null | sed 's/^/  /'
+    fp=$(kali "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null" | awk '{print $2}')
+    echo "  host-key: $fp"
+    echo "  authorized_keys: $(wc -l < "$AUTH" 2>/dev/null) шт."
+  else
+    echo "status: stopped"
+  fi
+}
+
+cmd_add_key() {
+  if [ $# -gt 0 ]; then key="$*"; else key=$(cat); fi
+  # strip trailing CR/LF from command substitution; reject multi-line
+  key=$(printf '%s' "$key" | tr -d '\r')
+  lines=$(printf '%s\n' "$key" | wc -l)
+  if [ "$lines" -ne 1 ]; then echo "Ошибка: нужен ровно один публичный ключ в одной строке"; return 1; fi
+  case "$key" in
+    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *) ;;
+    *) echo "Ошибка: недопустимый формат ключа (нужен OpenSSH public key)"; return 1;;
+  esac
+  if ! printf '%s\n' "$key" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$'; then
+    echo "Ошибка: ключ не прошёл проверку формата"; return 1
+  fi
+  ensure_env >/dev/null 2>&1
+  if grep -qxF "$key" "$AUTH" 2>/dev/null; then
+    echo "Ключ уже добавлен"
+  else
+    printf '%s\n' "$key" >> "$AUTH"
+    chmod 600 "$AUTH"
+    chown root:root "$AUTH" 2>/dev/null
+    echo "Ключ добавлен"
+  fi
+  kali "ssh-keygen -lf /root/.ssh/authorized_keys 2>/dev/null | tail -n 1"
+}
+
+cmd_list_keys() {
+  ensure_env >/dev/null 2>&1
+  if [ ! -s "$AUTH" ]; then echo "authorized_keys пуст"; return 0; fi
+  echo "=== Отпечатки ==="
+  kali "ssh-keygen -lf /root/.ssh/authorized_keys 2>/dev/null"
+  echo "=== Ключи (номер: тип ... комментарий) ==="
+  n=1
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    typ=$(printf '%s' "$line" | awk '{print $1}')
+    cmt=$(printf '%s' "$line" | awk '{print $3}')
+    echo "$n: $typ ... ${cmt:-без комментария}"
+    n=$((n+1))
+  done < "$AUTH"
+}
+
+cmd_del_key() {
+  n=${1:-}
+  case "$n" in ''|*[!0-9]*) echo "Использование: pc-portal del-key <номер из list-keys>"; return 1;; esac
+  ensure_env >/dev/null 2>&1
+  cnt=$(wc -l < "$AUTH" 2>/dev/null)
+  if [ "$n" -lt 1 ] || [ "$n" -gt "$cnt" ]; then echo "Нет ключа с номером $n"; return 1; fi
+  kali "sed -i '${n}d' /root/.ssh/authorized_keys"
+  echo "Ключ №$n удалён"
+}
+
+cmd_fingerprint() {
+  kali "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null"
+}
+
+case "$1" in
+  start) shift; cmd_start "$@" ;;
+  stop) cmd_stop ;;
+  restart) shift; stop_sshd; cmd_start "$@" ;;
+  status) cmd_status ;;
+  add-key) shift; cmd_add_key "$@" ;;
+  list-keys) cmd_list_keys ;;
+  del-key) shift; cmd_del_key "$@" ;;
+  fingerprint) cmd_fingerprint ;;
+  log) tail -n 30 "$LOG" 2>/dev/null ;;
+  *)
+    echo "pc-portal - безопасный SSH/SFTP к Kali на телефоне"
+    echo "  pc-portal start [local|lan]   запустить (local=только 127.0.0.1 для USB adb forward)"
+    echo "  pc-portal stop                остановить"
+    echo "  pc-portal status              статус, режим, отпечаток host-ключа"
+    echo "  pc-portal add-key <pubkey>    добавить публичный ключ (или принять из stdin)"
+    echo "  pc-portal list-keys           список ключей и отпечатков"
+    echo "  pc-portal del-key <N>         удалить ключ по номеру"
+    echo "  pc-portal fingerprint         отпечаток host-ключа"
+    ;;
+esac

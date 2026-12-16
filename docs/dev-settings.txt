@@ -1,0 +1,40 @@
+Доп. настройки режима разработчика и диагностики (RMX3834, AOSP 15)
+====================================================================
+Открыть: Настройки -> Система -> Для разработчиков.
+
+Включено сейчас:
+  - Показывать касания (Show taps)                 show_touches = 1
+  - Координаты указателя (Pointer location)        pointer_location = 1
+  - Не выключать экран при зарядке                 stay_on_while_plugged_in = 7
+  - Отчёт об ошибке в меню питания                 bugreport_in_power_menu = 1
+  - Показывать фоновые ANR                         anr_show_background = 1
+  - Показывать диалоги ошибок                      hide_error_dialogs = 0
+  - Не проверять приложения по USB                 verifier_verify_adb_installs = 0
+  - Свободные окна (freeform)                      enable_freeform_support = 1
+  - Принудительный resize активностей              force_resizable_activities = 1
+  - Отладка по USB (ADB)                           adb_enabled = 1
+  - Буферы логов logd увеличены до 4 МиБ каждый    (main/system/crash/kernel)
+    (применяется при загрузке через /data/adb/service.d/96-dev-tools.sh)
+
+Дополнительные переключатели (по желанию, через root-шелл):
+  settings put global debug_layout 1            # показать границы layout
+  settings put global debug_view_attributes 1   # атрибуты View
+  settings put global enable_freeform_support 0 # выключить freeform
+  settings put global force_resizable_activities 0
+  settings put global show_touches 0
+  settings put global pointer_location 0
+  settings put global stay_on_while_plugged_in 0
+  settings put global anr_show_background 0
+  logcat -G 4M                                  # размер буферов логов вручную
+
+Диагностика:
+  /data/adb/bin/devstatus    # устройство, root, SELinux, память, диск, батарея,
+                             # сеть, Wi-Fi, модули ядра, логи, dev-settings, crash-логи
+  /data/adb/bin/adapterctl status   # USB Wi-Fi адаптеры и модули
+  logcat -d | tail -n 100           # системный лог
+  logcat -b crash -d                # падения
+  dmesg | tail -n 100               # ядро
+  su -c 'cat /proc/modules'         # загруженные модули
+Логи автозагрузки:
+  /data/local/tmp/dev_tools.log
+  /data/local/tmp/wifi_adapters.log

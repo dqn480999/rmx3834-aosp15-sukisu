@@ -34,6 +34,10 @@ done
 # --- GPU: performance governor (max 650 MHz) ---
 [ -d /sys/class/devfreq/23100000.gpu ] && echo performance > /sys/class/devfreq/23100000.gpu/governor
 
+# --- MGLRU: multi-generational LRU for faster/smoother memory reclaim ---
+# MGLRU disabled: this 5.15 backport crashes under memory pressure (panic in shrink_lruvec/kfree)
+[ -w /sys/kernel/mm/lru_gen/enabled ] && echo 0 > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
+
 # --- I/O ---
 echo 512 > /sys/block/mmcblk0/queue/read_ahead_kb
 echo 2 > /sys/block/mmcblk0/queue/rq_affinity 2>/dev/null
@@ -55,6 +59,13 @@ run_android settings put global oppo_ota_patch 0 2>/dev/null
 # --- Drop default Google Assistant voice binding (saves RAM; Google app still opens manually) ---
 run_android settings delete secure voice_interaction_service >/dev/null 2>&1
 run_android settings delete secure assistant >/dev/null 2>&1
+
+# --- Snappier UI: animations at 0.5x, force 90 Hz where supported ---
+run_android settings put global window_animation_scale 0.5 2>/dev/null
+run_android settings put global transition_animation_scale 0.5 2>/dev/null
+run_android settings put global animator_duration_scale 0.5 2>/dev/null
+run_android settings put system peak_refresh_rate 90 2>/dev/null
+run_android settings put system min_refresh_rate 90 2>/dev/null
 
 # --- Multitasking: stock cached-app freezer + compaction, higher cached-process limit ---
 run_android settings delete global activity_manager_constants >/dev/null 2>&1
@@ -80,6 +91,8 @@ apply_buckets
   run_android cmd device_config override activity_manager max_cached_processes 32 >/dev/null 2>&1
   run_android cmd device_config put activity_manager max_cached_processes 32 >/dev/null 2>&1
   apply_buckets
+  echo 100 > /proc/sys/vm/swappiness 2>/dev/null
+  [ -w /sys/kernel/mm/lru_gen/enabled ] && echo 0 > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
   echo "$(date) delayed: ra=$(cat /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null) swappiness=$(cat /proc/sys/vm/swappiness 2>/dev/null) max_cached=$(device_config get activity_manager max_cached_processes 2>/dev/null)"
 ) >>"$LOG" 2>&1 &
 

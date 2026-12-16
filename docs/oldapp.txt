@@ -1,0 +1,91 @@
+Совместимость старых Android-приложений (вплоть до Android 4.x и старше)
+========================================================================
+Телефон: RMX3834, AOSP 15 (API 35), root, GSI userdebug.
+
+Почему старые APK не ставятся обычным способом:
+  Android 15 требует targetSdkVersion >= 24 (Android 7.0). При установке
+  старого APK появляется ошибка:
+    INSTALL_FAILED_DEPRECATED_SDK_VERSION: App package must target at least SDK version 24
+  Кроме того, для приложений с targetSdk < 23 система показывает
+  ReviewPermissionsActivity (экран проверки разрешений), а на Android 15
+  изменились правила доступа к файлам и фону.
+
+Что сделано:
+  1) /data/adb/bin/oldapp — установка старых APK через
+     pm install -r -g --bypass-low-target-sdk-block <apk>
+     и автоматическая настройка совместимости:
+       - снятие флагов REVIEW_REQUIRED со всех разрешений
+         (cmd package clear-permission-flags ... review-required) —
+         приложение запускается сразу, без экрана ReviewPermissionsActivity;
+       - выдача всех runtime-разрешений (cmd package grant --all-permissions);
+       - LEGACY_STORAGE / MANAGE_EXTERNAL_STORAGE (старый доступ к файлам);
+       - RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND + whitelist батареи;
+       - определение package name (в т.ч. при обновлении уже стоящего пакета).
+  2) 32-битные приложения поддерживаются:
+     ro.zygote=zygote64_32, ABI: arm64-v8a, armeabi-v7a, armeabi.
+     Проверено на APK с native lib armeabi-v7a (primaryCpuAbi=armeabi-v7a).
+  3) hidden_api_policy=1 уже установлен (ослабление ограничений non-SDK API).
+
+Команды на телефоне (root/Termux/ADB):
+  oldapp install /sdcard/Download/old.apk     # установить старый APK
+  oldapp install a.apk b.apk                  # несколько APK
+  oldapp list                                 # установленные приложения с targetSdk < 24
+  oldapp info <package>                       # versionCode/minSdk/targetSdk/ABI/review-флаги
+  oldapp compat <package>                     # применить настройки совместимости к уже установленному
+  oldapp launch <package>                     # применить совместимость и запустить
+  oldapp uninstall <package>
+
+Полный путь: /data/adb/bin/oldapp
+
+Команды с ПК (через phone-ctl, USB/ADB):
+  phone-ctl app-install old.apk               # залить APK на телефон и установить с совместимостью
+  phone-ctl oldapp list
+  phone-ctl oldapp info <package>
+  phone-ctl oldapp compat <package>
+  phone-ctl oldapp launch <package>
+  phone-ctl oldapp uninstall <package>
+
+Проверено на реальных старых APK (F-Droid archive):
+  - com.example.anycut 0.5          targetSdk=1,  minSdk=1  (Android 1.x) — установлен, запущен;
+  - com.dozingcatsoftware.asciicam  targetSdk=14, minSdk=4  (Android 4.0) — установлен, запущен;
+  - marto.rtl_tcp_andro 2.2         targetSdk=19, minSdk=9, armeabi-v7a (32-бит) — установлен, запущен;
+  - com.falconware.prestissimo      targetSdk=17, minSdk=16, armeabi-v7a — установлен (без launcher-активности).
+  Все: review_required_flags=0 после установки; крашей в logcat нет.
+
+Ограничения:
+  - Приложения, использующие удалённые из Android вещи (Flash, старый WebView,
+    Android Beam, старые DRM/камеры, некоторые системные API) могут всё равно
+    не работать — это ограничения самой ОС, а не установки.
+  - При обновлении APK с другой подписью сначала удали старую версию:
+    oldapp uninstall <package>.
+  - Обычный установщик Android (из файлового менеджера) по-прежнему может
+    блокировать targetSdk < 24 — используй oldapp / phone-ctl app-install.
+
+Дополнение: приложение-установщик OldApp Установщик (com.rmx3834.oldapp)
+------------------------------------------------------------------------
+Чтобы старые APK ставились привычно (по нажатию на файл), установлено
+приложение OldApp Установщик. Оно перехватывает открытие APK-файлов
+(application/vnd.android.package-archive) и устанавливает их через root
+скриптом /data/adb/bin/oldapp install, с обходом targetSdk и совместимостью.
+
+Как пользоваться:
+  1) Откройте старый APK в файловом менеджере / браузере / Telegram.
+  2) В списке «Открыть с помощью» выберите «OldApp Установщик».
+  3) При первом выборе нажмите «Всегда» (если кнопка есть) — дальше все APK
+     будут открываться через него автоматически.
+  4) Приложение показывает лог установки и кнопку «Открыть установленное приложение».
+  Если открыть само приложение «OldApp Установщик» с рабочего стола, там есть
+  кнопка «Выбрать APK» (файловый пикер) — можно ставить APK вручную.
+
+APK установщика: /sdcard/NetHunter/OldAppInstaller.apk
+Исходники/ключ подписи на ПК: /home/daqn4809/usb_tools/oldapp_apk/
+
+Также исправлена причина, по которой не скачивались/не ставились приложения
+из RuStore и браузеров:
+  - с RuStore сняты ограничения appops (фон, storage, foreground service),
+    standby bucket снова active;
+  - отключён верификатор пакетов (package_verifier_enable=0,
+    verifier_verify_adb_installs=0);
+  - всем сторонним приложениям и браузерам/магазинам разрешена установка
+    неизвестных приложений (appops REQUEST_INSTALL_PACKAGES allow);
+  - автозагрузка: /data/adb/service.d/94-install-compat.sh.

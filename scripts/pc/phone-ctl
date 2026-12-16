@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# phone-ctl - управление телефоном RMX3834 с ПК по защищённому SSH/SFTP через USB
+# Использование:
+#   phone-ctl connect              SSH-терминал в Kali на телефоне (через USB)
+#   phone-ctl shell "команда"      выполнить команду на телефоне (Kali)
+#   phone-ctl sftp                 интерактивный SFTP (файлы телефона: /sdcard/...)
+#   phone-ctl push <файл> [куда]   загрузить файл на телефон (по умолчанию /sdcard/Download/)
+#   phone-ctl pull <путь> [куда]   скачать файл с телефона (по умолчанию в текущую папку)
+#   phone-ctl status               статус SSH-портала, портов и ключей
+#   phone-ctl setup                подготовить ключ, добавить его на телефон, поднять портал
+#   phone-ctl stop                 остановить SSH-портал и закрыть проброс
+#   phone-ctl lan                  включить доступ по Wi-Fi (только ключи; явно)
+#   phone-ctl local                вернуть доступ только через USB (127.0.0.1)
+#   phone-ctl key                  показать путь/отпечаток ключа ПК
+#   phone-ctl app-install <apk>    установить старый APK (совместимость Android 4.x+, targetSdk<24)
+#   phone-ctl oldapp <args...>     oldapp list|info|compat|launch|uninstall
+set -euo pipefail
+
+ADB="${ADB:-/home/daqn4809/.local/opt/platform-tools/adb}"
+PORT=2222
+KEY="$HOME/.ssh/id_ed25519_phone"
+KNOWN="$HOME/.ssh/known_hosts_phone"
+
+SSH_OPTS=(-i "$KEY" -p "$PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+          -o UserKnownHostsFile="$KNOWN" -o PasswordAuthentication=no \
+          -o PreferredAuthentications=publickey -o ConnectTimeout=8)
+SCP_OPTS=(-i "$KEY" -P "$PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+          -o UserKnownHostsFile="$KNOWN" -o PasswordAuthentication=no \
+          -o PreferredAuthentications=publickey -o ConnectTimeout=8)
+
+need_adb() {
+  "$ADB" get-state >/dev/null 2>&1 || { echo "Ошибка: телефон не подключён по ADB/USB" >&2; exit 1; }
+}
+
+ensure_key() {
+  mkdir -p "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  if [ ! -f "$KEY" ]; then
+    ssh-keygen -q -t ed25519 -N "" -f "$KEY" -C "phone-ctl $(hostname)"
+    chmod 600 "$KEY"
+    chmod 644 "$KEY.pub"
+    echo "Создан ключ ПК: $KEY"
+  fi
+}
+
+add_key_to_phone() {
+  cat "$KEY.pub" | "$ADB" shell /data/adb/bin/pc-portal add-key >/dev/null
+}
+
+ensure_portal() {
+  need_adb
+  ensure_key
+  if ! "$ADB" shell /data/adb/bin/pc-portal status 2>/dev/null | grep -q "status: running"; then
+    add_key_to_phone
+    "$ADB" shell /data/adb/bin/pc-portal start local >/dev/null
+  else
+    add_key_to_phone
+  fi
+  "$ADB" forward "tcp:$PORT" "tcp:$PORT" >/dev/null
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift || true
+
+case "$cmd" in
+  setup)
+    ensure_portal
+    echo "Готово. Портал запущен, проброс tcp:$PORT -> телефон: $PORT"
+    ;;
+  connect)
+    ensure_portal
+    exec ssh "${SSH_OPTS[@]}" root@127.0.0.1
+    ;;
+  shell)
+    ensure_portal
+    exec ssh "${SSH_OPTS[@]}" root@127.0.0.1 "$@"
+    ;;
+  sftp)
+    ensure_portal
+    exec sftp -P "$PORT" -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+         -o UserKnownHostsFile="$KNOWN" -o PasswordAuthentication=no root@127.0.0.1
+    ;;
+  push)
+    [ $# -ge 1 ] || { echo "Использование: phone-ctl push <локальный_файл> [удалённый_путь]"; exit 1; }
+    ensure_portal
+    src="$1"; dest="${2:-/sdcard/Download/}"
+    if [[ "$dest" == */ ]]; then
+      "$ADB" shell "mkdir -p '$dest'" >/dev/null 2>&1 || true
+    fi
+    scp "${SCP_OPTS[@]}" -r "$src" "root@127.0.0.1:$dest"
+    ;;
+  pull)
+    [ $# -ge 1 ] || { echo "Использование: phone-ctl pull <удалённый_путь> [локальный_путь]"; exit 1; }
+    ensure_portal
+    src="$1"; dest="${2:-.}"
+    scp "${SCP_OPTS[@]}" -r "root@127.0.0.1:$src" "$dest"
+    ;;
+  status)
+    need_adb
+    "$ADB" shell /data/adb/bin/pc-portal status
+    echo "--- adb forward ---"
+    "$ADB" forward --list
+    ;;
+  stop)
+    need_adb
+    "$ADB" shell /data/adb/bin/pc-portal stop || true
+    "$ADB" forward --remove "tcp:$PORT" >/dev/null 2>&1 || true
+    ;;
+  lan)
+    need_adb
+    ensure_key
+    add_key_to_phone
+    "$ADB" shell /data/adb/bin/pc-portal start lan
+    ;;
+  local)
+    need_adb
+    add_key_to_phone
+    "$ADB" shell /data/adb/bin/pc-portal start local
+    ;;
+  key)
+    ensure_key
+    echo "Приватный ключ: $KEY"
+    ssh-keygen -lf "$KEY.pub"
+    ;;
+  app-install)
+    [ $# -ge 1 ] || { echo "Использование: phone-ctl app-install <apk> [apk...]"; exit 1; }
+    need_adb
+    for apk in "$@"; do
+      [ -f "$apk" ] || { echo "Файл не найден: $apk" >&2; continue; }
+      "$ADB" shell "mkdir -p /data/local/tmp/oldapp" >/dev/null 2>&1 || true
+      "$ADB" push "$apk" /data/local/tmp/oldapp/install.apk >/dev/null
+      "$ADB" shell "/data/adb/bin/oldapp install /data/local/tmp/oldapp/install.apk"
+      "$ADB" shell "rm -f /data/local/tmp/oldapp/install.apk" >/dev/null 2>&1 || true
+    done
+    ;;
+  oldapp)
+    need_adb
+    exec "$ADB" shell /data/adb/bin/oldapp "$@"
+    ;;
+  help|-h|--help)
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    echo "Неизвестная команда: $cmd" >&2
+    exit 1
+    ;;
+esac

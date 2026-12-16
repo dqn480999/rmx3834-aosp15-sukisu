@@ -1,0 +1,97 @@
+#!/system/bin/sh
+# adapterctl - управление внешними USB Wi-Fi адаптерами (RMX3834 / NetHunter)
+# Использование: adapterctl {status|load|monitor [iface]|managed [iface]|channel <iface> <ch>}
+
+MODDIR=/data/adb/wifi_modules
+FWUPPER=/data/adb/firmware_upper
+MODULES="mac80211 usbserial usb_wwan ch341 cp210x ftdi_sio pl2303 option eeprom_93cx6 ath ath9k_hw ath9k_common ath9k_htc carl9170 mt7601u rt2x00lib rt2x00usb rt2800lib rt2800usb rtl8187 rtl8xxxu zd1211rw mt76 mt76-usb mt76x02-lib mt76x02-usb mt76x0-common mt76x0u mt76x2-common mt76x2u 88XXau 8188eu 8821cu 88x2bu"
+
+modname() { echo "$1" | tr '-' '_'; }
+
+load_all() {
+  if [ -d "$FWUPPER" ] && ! grep -q " /vendor/firmware " /proc/self/mountinfo; then
+    rm -rf /dev/fw_upper /dev/fw_work
+    mkdir -p /dev/fw_upper /dev/fw_work
+    cp -a "$FWUPPER"/. /dev/fw_upper/ 2>/dev/null
+    mount -t overlay overlay -o lowerdir=/vendor/firmware,upperdir=/dev/fw_upper,workdir=/dev/fw_work /vendor/firmware
+  fi
+  for m in $MODULES; do
+    nm=$(modname "$m")
+    if [ -f "$MODDIR/$m.ko" ] && ! grep -q "^$nm " /proc/modules; then
+      insmod "$MODDIR/$m.ko" 2>/dev/null && echo "loaded $m" || echo "FAILED $m"
+    fi
+  done
+}
+
+pick_iface() {
+  iw dev 2>/dev/null | awk '/Interface /{print $2}' | grep -v '^wlan0$' | head -1
+}
+
+status() {
+  echo "== USB устройства =="
+  for d in /sys/bus/usb/devices/*; do
+    [ -f "$d/idVendor" ] || continue
+    v=$(cat "$d/idVendor" 2>/dev/null)
+    p=$(cat "$d/idProduct" 2>/dev/null)
+    [ -n "$v" ] && printf "  %s:%s %s %s\n" "$v" "$p" "$(cat "$d/manufacturer" 2>/dev/null)" "$(cat "$d/product" 2>/dev/null)"
+  done
+  echo "== wiphy =="
+  ls /sys/class/ieee80211 2>/dev/null | tr '\n' ' '; echo
+  echo "== интерфейсы =="
+  iw dev 2>/dev/null || echo "  iw: нет данных"
+  echo "== модули адаптеров =="
+  found=0
+  for m in $MODULES; do
+    nm=$(modname "$m")
+    if grep -q "^$nm " /proc/modules; then echo "  $m"; found=1; fi
+  done
+  [ "$found" = 1 ] || echo "  (нет загруженных)"
+  echo "== firmware overlay =="
+  if grep -q " /vendor/firmware " /proc/self/mountinfo; then echo "  смонтирован"; else echo "  НЕ смонтирован"; fi
+  echo "== встроенный Wi-Fi =="
+  cmd wifi status 2>/dev/null | grep -m1 "connected to" || echo "  нет данных"
+}
+
+do_monitor() {
+  if [ -z "$1" ]; then if=$(pick_iface); else if=$1; fi
+  if [ -z "$if" ]; then echo "Внешний адаптер не найден. Подключи USB-адаптер и проверь: iw dev"; exit 1; fi
+  if [ "$if" = "wlan0" ]; then echo "Внимание: wlan0 — встроенный Wi-Fi, monitor mode не поддерживается. Укажи интерфейс адаптера (wlan1)."; exit 1; fi
+  echo "Перевожу $if в monitor mode..."
+  ip link set "$if" down 2>/dev/null
+  iw dev "$if" set type monitor 2>&1 || { echo "Не удалось включить monitor mode"; ip link set "$if" up 2>/dev/null; exit 1; }
+  ip link set "$if" up 2>/dev/null
+  iw dev "$if" set channel 1 2>/dev/null
+  iw dev "$if" info 2>/dev/null | grep -E "Interface|type|channel|wiphy"
+  echo "Готово. В Kali: airodump-ng $if | hcxdumptool -i $if ... | airmon-ng start $if"
+}
+
+do_managed() {
+  if [ -z "$1" ]; then if=$(pick_iface); else if=$1; fi
+  if [ -z "$if" ]; then echo "Укажи интерфейс: adapterctl managed wlan1"; exit 1; fi
+  ip link set "$if" down 2>/dev/null
+  iw dev "$if" set type managed 2>&1
+  ip link set "$if" up 2>/dev/null
+  iw dev "$if" info 2>/dev/null | grep -E "Interface|type|wiphy"
+}
+
+do_channel() {
+  if [ -z "$1" ] || [ -z "$2" ]; then echo "Использование: adapterctl channel <iface> <channel>"; exit 1; fi
+  iw dev "$1" set channel "$2" 2>&1
+}
+
+case "$1" in
+  status) status;;
+  load) load_all;;
+  monitor) shift; do_monitor "$@";;
+  managed) shift; do_managed "$@";;
+  channel) shift; do_channel "$@";;
+  *)
+    echo "adapterctl — внешние USB Wi-Fi адаптеры"
+    echo "Команды:"
+    echo "  status                 USB-адаптеры, интерфейсы, модули, firmware overlay"
+    echo "  load                   загрузить все модули и firmware overlay вручную"
+    echo "  monitor [iface]        перевести внешний адаптер в monitor mode"
+    echo "  managed [iface]        вернуть managed mode"
+    echo "  channel <iface> <ch>   установить канал в monitor mode"
+    ;;
+esac

@@ -1,0 +1,74 @@
+Профессиональный инструмент / Flipper-подобные возможности (RMX3834, AOSP 15, root)
+====================================================================================
+
+Аппаратные ограничения телефона:
+  - встроенного NFC нет (в системе отсутствует /sys/class/nfc и feature nfc);
+  - ИК-передатчика нет;
+  - Sub-GHz трансивера нет.
+  Всё это решается USB OTG-адаптерами (телефон поддерживает USB host).
+  Встроенный Wi-Fi (wlan0) не умеет monitor/injection — нужен внешний USB Wi-Fi.
+
+Что уже добавлено и работает:
+------------------------------------------------------------------------------------
+1) BadUSB — USB HID клавиатура (эмуляция Flipper BadUSB)
+   Команды (root):
+     /data/adb/bin/badusb enable            # включить HID (ADB остаётся, переподключится)
+     /data/adb/bin/badusb type "Hello!"     # напечатать текст
+     /data/adb/bin/badusb key enter         # Enter
+     /data/adb/bin/badusb key ctrl alt t    # комбинация Ctrl+Alt+T
+     /data/adb/bin/badusb key gui r         # Win+R
+     /data/adb/bin/badusb status
+     /data/adb/bin/badusb disable           # выключить HID, вернуть обычный ADB
+   Реализовано через configfs gadget (/dev/hidg0), дескриптор boot keyboard.
+   ADB и HID работают одновременно (композитное устройство). Проверено: хост видит
+   HID-клавиатуру, устройство /dev/hidg0 создаётся. Инъекция текста на целевой ПК
+   требует, чтобы на ПК было активное окно ввода; тестируй на своей машине.
+
+2) RTL-SDR / SDR (приём 24–1766 МГц, 433 МГц датчики, пульты, радио)
+   Модули ядра (автозагрузка /data/adb/service.d/97-usb-tools.sh):
+     dvb-core, dvb_usb_v2, dvb-usb-rtl28xxu, rtl2830, rtl2832, rtl2832_sdr,
+     i2c-mux, тюнеры r820t, e4000, fc0012, fc0013, fc2580, msi001.
+   Поддерживаемые адаптеры: RTL2832U + R820T/R820T2/R828D, E4000, FC0012,
+   FC0013, FC2580; HackRF — через userspace libhackrf (без спец. модуля).
+   В Kali:
+     rtl_test -t
+     rtl_433 -f 433.92M -R 0              # декодирование 433 МГц (датчики, пульты)
+     rtl_fm -f 433.92M -s 200k -r 48k -   # FM/AM демодуляция
+     hackrf_info ; hackrf_transfer -h     # для HackRF
+
+3) NFC / RFID / смарт-карты (через USB-ридеры: ACR122U, PN532, Proxmark3 и т.п.)
+   В Kali установлены: pcscd, pcsc-tools, libnfc-bin, libnfc-examples, mfoc,
+   mfcuk, proxmark3.
+   Примеры (после подключения ридера через OTG):
+     pcscd &                               # демон PC/SC (CCID-ридеры)
+     pcsc_scan
+     nfc-list
+     mfoc -O card.mfd                      # дамп Mifare Classic (если уязвима)
+     mfcuk -C -R 0:A -s 0 -S 0 -O dump.bin
+     proxmark3                             # клиент Proxmark3
+
+4) USB Bluetooth-адаптеры (btusb + btintel + btrtl), прошивки rtl_bt/brcm
+   добавлены в /data/adb/firmware_upper (overlay поверх /vendor/firmware).
+
+5) Внешние USB Wi-Fi адаптеры (monitor mode / injection) — см. wifi-adapters.txt:
+     /data/adb/bin/adapterctl status
+     /data/adb/bin/adapterctl monitor wlan1
+   Поддержаны AR9271, CARL9170, RT2800USB, MT7601U, MT7610U, MT7612U, RTL8XXXU,
+   RTL8187, ZD1211RW, RTL8188EU, RTL8812AU/8814AU/8821AU, RTL8821CU, RTL8812BU/RTL8822BU.
+
+6) USB-serial (CH340, CP210x, FTDI, PL2303, option-модемы) — уже в ядре/модулях.
+   USB Ethernet, USB HID, Mass Storage, UVC-камеры — встроены в ядро.
+
+Логи и диагностика:
+  /data/local/tmp/wifi_adapters.log   # загрузка Wi-Fi модулей
+  /data/local/tmp/usb_tools.log       # загрузка SDR/BT модулей
+  /data/local/tmp/badusb.log          # работа BadUSB
+  /data/local/tmp/dev_tools.log       # логи
+  /data/adb/bin/devstatus             # общий статус устройства
+  /data/adb/bin/adapterctl status     # Wi-Fi адаптеры
+  /data/adb/bin/badusb status         # HID BadUSB
+
+Проверка после перезагрузки:
+  cat /proc/modules | grep -E "dvb|rtl283|btusb|88XXau|8821cu|88x2bu"
+  iw dev
+  /data/adb/bin/devstatus

@@ -1,0 +1,69 @@
+Внешние USB Wi-Fi адаптеры на Realme Note 50 (RMX3834, AOSP 15 GSI, GKI 5.15.189, SukiSU + SUSFS)
+================================================================================================
+
+Модули лежат в /data/adb/wifi_modules/, автозагрузка и firmware-overlay:
+  /data/adb/service.d/95-wifi-adapters.sh
+Лог автозагрузки:
+  /data/local/tmp/wifi_adapters.log
+Прошивки адаптеров (overlay поверх /vendor/firmware):
+  /data/adb/firmware_upper/  (rtlwifi, mt7601u, htc_9271, rt2870, zd1211, rtl_nic, mediatek, regulatory.db)
+
+Поддерживаемые чипсеты
+----------------------
+Atheros:
+  - AR9271 (ath9k_htc)                  — TL-WN722N v1 и аналоги, monitor/injection
+  - AR9170 (carl9170)                   — старые USB-адаптеры
+Ralink/MediaTek:
+  - RT5370, RT3070, RT3572, RT5572 и др. (rt2800usb + rt2x00lib/rt2x00usb/rt2800lib)
+  - MT7601U (mt7601u)                   — самые дешёвые 2.4 ГГц dongle
+  - MT7610U (mt76x0u)                   — AC600 2.4/5 ГГц
+  - MT7612U / MT7602U / MT7662U (mt76x2u) — AC1200/AC1300 2.4/5 ГГц
+Realtek:
+  - RTL8187 (rtl8187)                   — старые 802.11g, monitor/injection
+  - RTL8188CU/RU, RTL8191CU, RTL8192CU, RTL8723AU/B, RTL8192EU, RTL8188EU/ETV (rtl8xxxu)
+  - RTL8188EUS/ETV (8188eu, out-of-tree)
+  - RTL8812AU / RTL8814AU / RTL8821AU (88XXau, out-of-tree) — AC1200/AC1300/AC1750
+  - RTL8811CU / RTL8821CU (8821cu, out-of-tree) — AC600/AC1200 USB
+  - RTL8812BU / RTL8822BU (88x2bu, out-of-tree) — AC1300 USB
+Zydas:
+  - ZD1211/ZD1211B (zd1211rw)
+
+USB-serial (для USB-UART, модемов, Arduino, ESP, GPS и т.п.):
+  - CH340/CH341 (ch341), CP210x (cp210x), FTDI (ftdi_sio), PL2303 (pl2303),
+    generic usbserial, option (3G/4G-модемы).
+USB Ethernet, HID, Mass Storage, UVC-камеры уже встроены в ядро.
+
+Команды (Android, root)
+-----------------------
+  su
+  /data/adb/bin/adapterctl status          # USB, wiphy, интерфейсы, модули, overlay
+  /data/adb/bin/adapterctl load            # вручную догрузить модули и overlay
+  /data/adb/bin/adapterctl monitor wlan1   # перевести внешний адаптер в monitor mode
+  /data/adb/bin/adapterctl managed wlan1   # вернуть managed mode
+  /data/adb/bin/adapterctl channel wlan1 6 # сменить канал в monitor mode
+
+В Kali NetHunter (chroot):
+  adapterctl status
+  iw dev
+  airmon-ng start wlan1       # или сразу adapterctl monitor wlan1
+  airodump-ng wlan1
+  hcxdumptool -i wlan1 -o capture.pcapng --enable_status=1
+  wifite / bettercap / mdk4 / tcpdump / tshark и др. — установлены.
+ВАЖНО: встроенный wlan0 (sprd_wlan_combo) поддерживает только managed/AP/P2P,
+monitor mode и инъекции на нём невозможны. Для monitor/injection нужен внешний
+USB-адаптер; его интерфейс обычно wlan1 (смотри `iw dev`).
+
+Виртуальный тест без железного адаптера (mac80211_hwsim)
+--------------------------------------------------------
+  insmod /data/adb/wifi_modules/mac80211_hwsim.ko radios=2
+  # появятся wlan1 и wlan2; wlan1 можно перевести в monitor и слушать трафик wlan2
+  /data/adb/bin/adapterctl monitor wlan1
+  rmmod mac80211_hwsim
+Модуль НЕ загружается автоматически (только для тестов).
+
+Примечания
+----------
+- Настоящий monitor/injection проверен на виртуальных радио hwsim (захват radiotap
+  и кадров Probe Request работает); с физическим USB-адаптером нужно проверить
+  на месте: adapterctl status -> adapterctl monitor wlan1.
+- Внутренний Wi-Fi, root, данные и аккаунты не затронуты.

@@ -1,0 +1,258 @@
+#!/system/bin/sh
+# badusb - эмуляция USB HID клавиатуры (BadUSB) на RMX3834 (configfs gadget)
+# Использование:
+#   badusb enable          включить HID-клавиатуру (ADB переподключится через пару секунд)
+#   badusb disable         выключить HID и вернуть обычный ADB
+#   badusb status          состояние HID / USB gadget
+#   badusb type "текст"    напечатать текст (латиница, цифры, символы)
+#   badusb key enter       нажать клавишу (enter/tab/esc/backspace/space/up/down/left/right/home/end/delete/f1-f12)
+#   badusb key ctrl alt t  комбинация клавиш (ctrl/alt/shift/gui + клавиша)
+#   badusb log             последние строки лога
+
+G=/config/usb_gadget/g1
+CFG=$G/configs/b.1
+FUNC=$G/functions/hid.usb0
+UDC_NAME=musb-hdrc.1.auto
+LOG=/data/local/tmp/badusb.log
+BB=/data/adb/ksu/bin/busybox
+DESC_B64="BQEJBqEBBQcZ4CnnFQAlAXUBlQiBApUBdQiBAZUFdQEFCBkBKQWRApUBdQORAZUGdQgVACVlBQcZACllgQDA"
+OUT=${BADUSB_OUT:-/dev/hidg0}
+
+send_report() {
+  # $1 = modifier mask hex, $2 = keycode hex
+  if [ -n "$BADUSB_OUT" ]; then
+    $BB printf '%b' "\\x$1\\x00\\x00\\x00\\x00\\x00\\x$2\\x00" >> "$OUT" 2>/dev/null || return 1
+    sleep 0.01
+    $BB printf '%b' "\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00" >> "$OUT" 2>/dev/null || return 1
+    sleep 0.01
+  else
+    $BB printf '%b' "\\x$1\\x00\\x00\\x00\\x00\\x00\\x$2\\x00" > "$OUT" 2>/dev/null || return 1
+    sleep 0.03
+    $BB printf '%b' "\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00" > "$OUT" 2>/dev/null || return 1
+    sleep 0.03
+  fi
+}
+
+char_code() {
+  # sets MOD and KEY (hex) for one ASCII character; returns 1 if unsupported
+  ch=$1
+  code=$($BB printf '%d' "'$ch" 2>/dev/null)
+  MOD=00; KEY=""
+  if [ "$code" -ge 97 ] && [ "$code" -le 122 ]; then
+    KEY=$(printf '%02x' $((code - 93)))
+  elif [ "$code" -ge 65 ] && [ "$code" -le 90 ]; then
+    MOD=02; KEY=$(printf '%02x' $((code - 61)))
+  elif [ "$code" -ge 49 ] && [ "$code" -le 57 ]; then
+    KEY=$(printf '%02x' $((code - 19)))
+  elif [ "$code" -eq 48 ]; then
+    KEY=27
+  else
+    case "$ch" in
+      ' ') KEY=2c ;;
+      '!') MOD=02; KEY=1e ;;
+      '@') MOD=02; KEY=1f ;;
+      '#') MOD=02; KEY=20 ;;
+      '$') MOD=02; KEY=21 ;;
+      '%') MOD=02; KEY=22 ;;
+      '^') MOD=02; KEY=23 ;;
+      '&') MOD=02; KEY=24 ;;
+      '*') MOD=02; KEY=25 ;;
+      '(') MOD=02; KEY=26 ;;
+      ')') MOD=02; KEY=27 ;;
+      '-') KEY=2d ;;
+      '_') MOD=02; KEY=2d ;;
+      '=') KEY=2e ;;
+      '+') MOD=02; KEY=2e ;;
+      '[') KEY=2f ;;
+      '{') MOD=02; KEY=2f ;;
+      ']') KEY=30 ;;
+      '}') MOD=02; KEY=30 ;;
+      '\') KEY=31 ;;
+      '|') MOD=02; KEY=31 ;;
+      ';') KEY=33 ;;
+      ':') MOD=02; KEY=33 ;;
+      "'") KEY=34 ;;
+      '"') MOD=02; KEY=34 ;;
+      '`') KEY=35 ;;
+      '~') MOD=02; KEY=35 ;;
+      ',') KEY=36 ;;
+      '<') MOD=02; KEY=36 ;;
+      '.') KEY=37 ;;
+      '>') MOD=02; KEY=37 ;;
+      '/') KEY=38 ;;
+      '?') MOD=02; KEY=38 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+key_code() {
+  # sets MOD/KEY (hex) for named key + optional modifiers
+  MOD=00
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      ctrl|c) MOD=$(printf '%02x' $((0x$MOD | 0x01))) ;;
+      shift|s) MOD=$(printf '%02x' $((0x$MOD | 0x02))) ;;
+      alt|a) MOD=$(printf '%02x' $((0x$MOD | 0x04))) ;;
+      gui|win|super|meta|g) MOD=$(printf '%02x' $((0x$MOD | 0x08))) ;;
+      *) break ;;
+    esac
+    shift
+  done
+  base_mod=$MOD
+  name=$(echo "$1" | tr 'A-Z' 'a-z')
+  case "$name" in
+    enter|return) KEY=28 ;;
+    tab) KEY=2b ;;
+    esc|escape) KEY=29 ;;
+    backspace|bksp) KEY=2a ;;
+    space) KEY=2c ;;
+    delete|del) KEY=4c ;;
+    up) KEY=52 ;;
+    down) KEY=51 ;;
+    left) KEY=50 ;;
+    right) KEY=4f ;;
+    home) KEY=4a ;;
+    end) KEY=4d ;;
+    pageup|pgup) KEY=4b ;;
+    pagedown|pgdn) KEY=4e ;;
+    insert|ins) KEY=49 ;;
+    capslock) KEY=39 ;;
+    f1) KEY=3a ;; f2) KEY=3b ;; f3) KEY=3c ;; f4) KEY=3d ;;
+    f5) KEY=3e ;; f6) KEY=3f ;; f7) KEY=40 ;; f8) KEY=41 ;;
+    f9) KEY=42 ;; f10) KEY=43 ;; f11) KEY=44 ;; f12) KEY=45 ;;
+    *)
+      if [ ${#name} -eq 1 ]; then
+        char_code "$name" || return 1
+        MOD=$(printf '%02x' $((0x$base_mod | 0x$MOD)))
+      else
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+do_enable() {
+  exec >>"$LOG" 2>&1
+  echo "=== enable $(date) ==="
+  if [ -L "$CFG/f5" ] && [ -e /dev/hidg0 ]; then echo "already enabled"; exit 0; fi
+  # watchdog: if binding fails, restore adb gadget
+  ( sleep 20; if [ "$(cat $G/UDC 2>/dev/null)" != "$UDC_NAME" ]; then rm -f "$CFG/f5"; rm -rf "$FUNC"; setprop sys.usb.config adb; sleep 0.5; echo "$UDC_NAME" > "$G/UDC" 2>/dev/null; echo "watchdog restored adb" >> "$LOG"; fi ) >/dev/null 2>&1 &
+  setprop sys.usb.config hidcustom
+  sleep 0.3
+  echo none > "$G/UDC" 2>/dev/null
+  sleep 0.4
+  rm -f "$CFG/f5"
+  mkdir -p "$FUNC"
+  echo 1 > "$FUNC/protocol"
+  echo 1 > "$FUNC/subclass"
+  echo 8 > "$FUNC/report_length"
+  echo "$DESC_B64" | base64 -d > "$FUNC/report_desc"
+  ln -s /config/usb_gadget/g1/functions/hid.usb0 "$CFG/f5"
+  echo "$UDC_NAME" > "$G/UDC"
+  sleep 0.6
+  if [ -e /dev/hidg0 ]; then
+    chmod 600 /dev/hidg0
+    echo "HID enabled: /dev/hidg0, UDC=$(cat $G/UDC)"
+  else
+    echo "HID enable FAILED"
+    rm -f "$CFG/f5"; rm -rf "$FUNC"
+    echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+    setprop sys.usb.config adb
+  fi
+  echo "=== enable done $(date) ==="
+}
+
+do_disable() {
+  exec >>"$LOG" 2>&1
+  echo "=== disable $(date) ==="
+  echo none > "$G/UDC" 2>/dev/null
+  sleep 0.4
+  rm -f "$CFG/f5"
+  rm -rf "$FUNC"
+  setprop sys.usb.config adb
+  sleep 0.5
+  if [ "$(cat "$G/UDC" 2>/dev/null)" != "$UDC_NAME" ]; then
+    echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+  fi
+  sleep 0.4
+  echo "UDC=$(cat $G/UDC 2>/dev/null) state=$(getprop sys.usb.state) config=$(getprop sys.usb.config)"
+  echo "=== disable done $(date) ==="
+}
+
+do_status() {
+  echo "config: $(getprop sys.usb.config)  state: $(getprop sys.usb.state)"
+  echo "UDC: $(cat $G/UDC 2>/dev/null)"
+  if [ -L "$CFG/f5" ] && [ -e /dev/hidg0 ]; then
+    echo "HID: enabled (/dev/hidg0)"
+  else
+    echo "HID: disabled"
+  fi
+}
+
+do_type() {
+  [ -e "$OUT" ] || [ -n "$BADUSB_OUT" ] || { echo "HID не включён. Сначала: badusb enable"; exit 1; }
+  s="$1"
+  i=0; n=${#s}; bad=0
+  while [ $i -lt $n ]; do
+    ch=${s:$i:1}
+    code=$($BB printf '%d' "'$ch" 2>/dev/null)
+    if [ "$code" -eq 10 ]; then
+      send_report 00 28
+    elif [ "$code" -eq 9 ]; then
+      send_report 00 2b
+    else
+      if char_code "$ch"; then
+        send_report "$MOD" "$KEY"
+      else
+        echo "badusb: символ '$ch' не поддерживается" >&2
+        bad=1
+      fi
+    fi
+    i=$((i+1))
+  done
+  return $bad
+}
+
+do_key() {
+  [ -e "$OUT" ] || [ -n "$BADUSB_OUT" ] || { echo "HID не включён. Сначала: badusb enable"; exit 1; }
+  [ $# -eq 0 ] && { echo "Использование: badusb key [ctrl|alt|shift|gui ...] <key>"; exit 1; }
+  # сохраним аргументы; извлечём последний как клавишу
+  last=""
+  for a in "$@"; do last=$a; done
+  if key_code "$@"; then
+    send_report "$MOD" "$KEY"
+  else
+    echo "badusb: неизвестная клавиша '$last'" >&2
+    exit 1
+  fi
+}
+
+case "$1" in
+  enable)
+    ( setsid /data/adb/bin/badusb _do_enable >/dev/null 2>&1 < /dev/null & )
+    echo "Включаю HID, USB/ADB переподключится через ~2-3 сек. Лог: $LOG"
+    ;;
+  disable)
+    ( setsid /data/adb/bin/badusb _do_disable >/dev/null 2>&1 < /dev/null & )
+    echo "Выключаю HID и возвращаю ADB. Лог: $LOG"
+    ;;
+  _do_enable) do_enable ;;
+  _do_disable) do_disable ;;
+  status) do_status ;;
+  type) shift; do_type "$*" ;;
+  key) shift; do_key "$@" ;;
+  log) tail -n 30 "$LOG" 2>/dev/null ;;
+  *)
+    echo "badusb - USB HID клавиатура (BadUSB)"
+    echo "  badusb enable"
+    echo "  badusb disable"
+    echo "  badusb status"
+    echo "  badusb type \"Hello, world!\""
+    echo "  badusb key enter"
+    echo "  badusb key ctrl alt t"
+    echo "  badusb log"
+    ;;
+esac

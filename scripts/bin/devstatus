@@ -1,0 +1,33 @@
+#!/system/bin/sh
+# devstatus - краткая диагностика состояния устройства
+echo "=== Устройство ==="
+echo "device: $(getprop ro.product.device)  model: $(getprop ro.product.model)"
+echo "build:  $(getprop ro.build.display.id)"
+echo "kernel: $(uname -r)"
+echo "uptime: $(cut -d. -f1 /proc/uptime 2>/dev/null) s"
+echo "SELinux: $(getenforce 2>/dev/null)"
+echo "root: $(su -c id 2>/dev/null | head -1)"
+echo "=== Память ==="
+free -m 2>/dev/null | head -3 || head -3 /proc/meminfo
+echo "=== Накопитель ==="
+df -h /data 2>/dev/null | tail -1
+echo "=== Батарея ==="
+dumpsys battery 2>/dev/null | grep -E "level|status|temperature|voltage" | head -5
+echo "=== Сеть ==="
+ip -brief addr 2>/dev/null | grep -vE "^lo " | head -8
+echo "Wi-Fi: $(cmd wifi status 2>/dev/null | grep -m1 'connected to' || echo 'нет данных')"
+echo "route: $(ip route 2>/dev/null | head -2 | tr '\n' ' ')"
+echo "=== Модули ядра ==="
+echo "всего: $(wc -l < /proc/modules)"
+for m in mac80211 88XXau 8188eu 8821cu 88x2bu mt76 mt7601u ath9k_htc rt2800usb rtl8xxxu mac80211_hwsim; do
+  nm=$(echo "$m" | tr '-' '_')
+  grep -q "^$nm " /proc/modules && echo "  $m"
+done
+echo "=== Логи (logd) ==="
+logcat -g 2>/dev/null | head -6
+echo "=== Developer settings ==="
+for k in show_touches pointer_location stay_on_while_plugged_in bugreport_in_power_menu anr_show_background hide_error_dialogs verifier_verify_adb_installs enable_freeform_support force_resizable_activities adb_enabled; do
+  printf "  %-30s %s\n" "$k" "$(settings get global "$k" 2>/dev/null)"
+done
+echo "=== Последние crash-логи ==="
+logcat -b crash -d -t 8 2>/dev/null | tail -8

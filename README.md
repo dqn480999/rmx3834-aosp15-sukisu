@@ -1,140 +1,241 @@
-# Realme Note 50 (RMX3834), своё ядро 5.15 и AOSP 15 GSI
+# Realme Note 50 (RMX3834) — AOSP 15 + ядро 5.15.189 SukiSU/SUSFS + полный набор инструментов
 
-Тут лежит то, что я поставил на свой Realme Note 50. Стоковый Realme UI 6 на Android 15 (сборка RMX3834export_15_H.08) заменён на AOSP 15 GApps GSI, а в раздел boot залито собранное ядро 5.15.189 с встроенным SukiSU-Nova и SUSFS. В репозитории есть готовые boot-образы, модули, скрипт оптимизации и заметки, как это собрать и поставить.
+Готовая сборка «как из коробки»: AOSP 15 GApps GSI, оптимизированное GKI-ядро 5.15.189 с встроенным root (SukiSU-Nova v3.0.0 + SUSFS v2.4.0), драйверы USB Wi-Fi / SDR / Bluetooth / USB-serial, firmware-overlay, BadUSB, защищённый SSH/SFTP-портал с ПК, установщик старых Android-приложений, Winlator для Windows-программ, Kali NetHunter-инструменты.
 
-Телефон после этого работает как обычный Android 15, но без оболочки Realme. Загрузчик разблокирован, root встроен в ядро и сохраняется после перезагрузки.
+**Версия:** v2.0 (2026-12-16).
+**Модель:** Realme Note 50 (RMX3834, Unisoc Tiger T612 / UMS9230H, 4 ГБ RAM, 64 ГБ, arm64, `zygote64_32`).
 
-## Исходные данные
+---
 
-Модель: Realme Note 50, RMX3834, Unisoc Tiger T612 (UMS9230H), 4 ГБ RAM, 64 ГБ.
+## Что входит в релиз v2.0
 
-Сток на момент начала: Android 15, Realme UI, сборка RMX3834export_15_H.08, ядро 5.15.189 с суффиксом `-android13-8-g9490e6a669f5-ab167`, загрузчик заблокирован.
+### Ядро и загрузка
+- `boot/boot-enforcing.img` — ядро 5.15.189 с SukiSU-Nova + SUSFS (SELinux Enforcing, spoofed locked/green). **Рекомендуется.**
+- `boot/boot-permissive.img` — то же ядро с SELinux Permissive (для отладки/кривых GSI).
+- Ядро пересобрано с безопасными оптимизациями:
+  - отключена автоматическая инициализация стека нулями (`-ftrivial-auto-var-init=zero`);
+  - `init_on_alloc` по умолчанию отключён;
+  - KMI полностью сохранён: CRC экспортируемых символов совпадают с предыдущей сборкой (0 расхождений), вендорные модули (`cfg80211`, `sprd_wlan_combo` и др.) работают;
+  - **MGLRU отключён**: в этом 5.15-бэкпорте он вызывает kernel panic в `shrink_lruvec/kfree` под давлением памяти (исправлено в `99-optimize.sh`: `lru_gen=enabled 0`).
 
-Для этой модели нет официальной разблокировки и нет готовой LineageOS или другой device-specific прошивки. Всё, что реально ставится, это GSI плюс кастомное GKI-ядро.
+### Модули ядра (`modules/`)
+- `modules/wifi/` — 35 модулей Wi-Fi (собраны под KMI этого ядра):
+  - `ath9k_htc` (AR9271), `carl9170`, `ath/ath9k_hw/ath9k_common`
+  - `rt2800usb`, `rt2x00lib/usb`, `rt2800lib` (RT5370/RT3070/RT3572/RT5572 и др.)
+  - `mt7601u`, `mt76` (MT7610U, MT7612U/MT7662U)
+  - `rtl8xxxu`, `rtl8187`, `zd1211rw`
+  - `88XXau` (RTL8812AU/8814AU/8821AU), `8188eu` (RTL8188EUS/ETV), `8821cu` (RTL8811CU/8821CU), `88x2bu` (RTL8812BU/8822BU)
+  - `mac80211` (собран с конфигом, совпадающим с вендорным `cfg80211`), `mac80211_hwsim` (тестовый)
+  - USB-serial: `usbserial`, `usb_wwan`, `ch341`, `cp210x`, `ftdi_sio`, `pl2303`, `option`, `eeprom_93cx6`
+- `modules/usb/` — 16 модулей SDR/Bluetooth:
+  - RTL-SDR: `dvb-core`, `dvb_usb_v2`, `dvb-usb-rtl28xxu`, `rtl2830`, `rtl2832`, `rtl2832_sdr`, `i2c-mux`, тюнеры `r820t`, `e4000`, `fc0012`, `fc0013`, `fc2580`, `msi001`
+  - Bluetooth USB: `btusb`, `btintel`, `btrtl`
+- `modules/susfs4ksu-module.zip`, `modules/realme_note_50_gsi_fix_module_fixed.zip`, `modules/ksu_susfs_tools.zip` — модули/утилиты GSI-фиксов и SUSFS.
+- `firmware/` — firmware-overlay для `/vendor/firmware`: Realtek (`rtlwifi`, `rtl_nic`, `rtl_bt`), MediaTek (`mt7601u`, `mt7610u`, `mt7662u` и др.), `htc_9271.fw`, `rt2870.bin`, `zd1211`, `brcm`, `regulatory.db`.
 
-## Что сделано
+### Скрипты (`scripts/`)
+- `scripts/setup.sh` — установка всей сборки на телефон с ПК через ADB (модули, прошивки, скрипты, настройки, приложения, PC-хелпер, опционально прошивка ядра и Kali-тулзы).
+- `scripts/setup-kali-tools.sh` — доустановка Kali-пакетов и firmware в существующий Kali chroot `/data/local/nhsystem/kali-arm64`.
+- `scripts/service.d/` — автозагрузка:
+  - `94-install-compat.sh` — отключение верификатора пакетов, разрешение установки неизвестных приложений, снятие ограничений RuStore;
+  - `95-wifi-adapters.sh` — firmware overlay + загрузка Wi-Fi/USB-serial модулей;
+  - `96-dev-tools.sh` — увеличенные буферы logd (4 МиБ);
+  - `97-usb-tools.sh` — загрузка SDR/Bluetooth модулей;
+  - `98-pc-portal.sh` — автозапуск защищённого SSH-портала (только `127.0.0.1`);
+  - `99-optimize.sh` — CPU/GPU performance, read_ahead, swappiness 100, MGLRU принудительно выключен, active bucket, анимации 0.5x, 90 Гц, отключение лишних обновлялок.
+- `scripts/bin/` — инструменты на телефоне:
+  - `adapterctl` — управление внешними USB Wi-Fi адаптерами (status/load/monitor/managed/channel);
+  - `badusb` — USB HID-клавиатура (BadUSB) через configfs `/dev/hidg0`;
+  - `devstatus` — диагностика устройства (root, SELinux, память, сеть, модули, crash-логи);
+  - `oldapp` — установка старых APK с обходом блокировки `targetSdk < 24`, авто-совместимость;
+  - `pc-portal` — SSH/SFTP-сервер в Kali chroot (только по ключам, пароли отключены).
+- `scripts/pc/phone-ctl` — ПК-хелпер: `setup/connect/shell/sftp/push/pull/status/stop/lan/local/key/app-install/oldapp`.
 
-1. Загрузчик разблокирован эксплойтом Unisoc CVE-2022-38694 через режим загрузки Spreadtrum. Данные при этом стёрлись.
-2. Собрано GKI-ядро 5.15.189 из Android Common Kernel. Версия и суффикс специально совпадают со стоком H.08, чтобы грузились вендорные модули из vendor_boot.
-3. В ядро вшиты SukiSU-Nova v3.0.0 (built-in) и SUSFS v2.4.0. SELinux остаётся в Enforcing, а SUSFS подменяет статус загрузчика на locked и green.
-4. Через fastbootd прошит AOSP 15 GApps GSI от ponces. Разделы product_a и product_b удалены, чтобы system_a хватило места.
-5. Установлены SukiSU Nova, модуль susfs4ksu и модуль realme_note_50_gsi_fixes. Во втором модуле пришлось поправить overlay для system_ext/lib64, иначе ims_bridged не находил libimsbrd.so.
-6. Включён ADB Root, классический su через /system/bin/su, а также ro.debuggable и ro.build.type=userdebug, чтобы открылись скрытые пункты в меню разработчика.
-7. Сделан скрипт оптимизации: performance-режим CPU и GPU, read_ahead 512, swappiness 100, freezer и compaction включены, лимит кэшированных процессов поднят до 32.
-8. Внутрь поставлен Kali NetHunter в chroot. Rootfs лежит в /data/local/nhsystem/kali-arm64, работают nmap, sqlmap, msfconsole и остальные инструменты полного образа.
+### Приложения (`apps/`)
+- `OldAppInstaller.apk` — установщик старых APK (`com.rmx3834.oldapp`), перехватывает открытие APK; исходники в `oldapp-src/`.
+- `F-Droid.apk`, `PCAPdroid.apk`, `HackersKeyboard.apk` — FOSS-приложения.
+- Для Winlator 11.3 (`com.winlator`) используйте отдельный APK из релиза/по ссылке ниже (он большой, ~151 МБ).
 
-## Файлы
+### Документация (`docs/`)
+- `oldapp.txt`, `wifi-adapters.txt`, `pc-control.txt`, `windows.txt`, `cybertool.txt`, `dev-settings.txt`.
 
-- `boot/boot-enforcing.img`: ядро с SELinux Enforcing, SukiSU и SUSFS. Рекомендуемый вариант.
-- `boot/boot-permissive.img`: то же ядро, но SELinux Permissive. Нужен только для кривых GSI.
-- `modules/susfs4ksu-module.zip`: модуль SUSFS для скрытия root и монтирований.
-- `modules/realme_note_50_gsi_fix_module_fixed.zip`: фиксы GSI для RMX3834 (яркость, 90 Гц, APN, IMS-библиотеки). Исправлен overlay lib64.
-- `modules/ksu_susfs_tools.zip`: утилиты ksu_susfs для командной строки.
-- `scripts/99-optimize.sh`: скрипт для /data/adb/service.d, применяет настройки после загрузки.
-- `SHA256SUMS.txt`: контрольные суммы файлов.
+---
 
-## Как поставить
+## Что НЕ входит в репозиторий (важно)
+- **GSI-образ AOSP 15 GApps** (~1.4 ГБ `.img.xz`) — слишком большой для git; скачивается отдельно (ссылка ниже).
+- **Kali NetHunter rootfs** (~16 ГБ) — не помещается на GitHub; ставится через NetHunter (`Install Kali`) или официальный `kalifs`, затем `scripts/setup-kali-tools.sh`.
+- **Проприетарные APK и GApps** (Google Play/GSM, YouTube, Telegram, DeepSeek, Сбербанк, Ozon, Ozon Банк, Яндекс Музыка, Happ, RuStore, AIDA64, Root Checker, Minecraft и т.п.) — не распространяются по лицензионным причинам. Устанавливаются из RuStore/Google Play/F-Droid. В сборке заранее настроены разрешения на установку и совместимость.
+- **Личные данные, ключи SSH, пароли, аккаунты, логи** — не входят в релиз.
 
-Сначала нужен разблокированный загрузчик. Инструкции и инструмент для RMX3834 есть тут: https://github.com/tranducquy0/rmx3834-unlock-kit и https://github.com/TomKing062/CVE-2022-38694_unlock_bootloader. Учти, что разблокировка стирает данные.
+---
 
-### Ядро
+## Установка с нуля (или обновление)
+
+### 0. Требования
+- Разблокированный загрузчик RMX3834 (инструкции: https://github.com/tranducquy0/rmx3834-unlock-kit , https://github.com/TomKing062/CVE-2022-38694_unlock_bootloader). Разблокировка стирает данные.
+- ПК с `adb` и `fastboot` (platform-tools).
+- Телефон в режиме загрузки/ADB.
+
+### 1. GSI AOSP 15 GApps
+Скачайте образ (ponces, arm64 ab, 2025-05-13):
+https://github.com/ponces/treble_aosp/releases/download/v2025.05.13/aosp-arm64-ab-gapps-15.0-20250513.img.xz
+SHA256 `.img.xz`: `a74775acbb9bc91d7f9ef13c4691865bcc37d9bf249c2538dbeec82a13657fa0`
 
 ```bash
-adb reboot fastboot
-fastboot flash boot boot-enforcing.img
-fastboot reboot
-```
-
-После загрузки в SukiSU должно быть написано Built-in и Работает, версия ядра должна совпадать с H.08, а `su -c id` должен вернуть uid=0.
-
-### GSI
-
-Скачай образ AOSP 15 GApps arm64 ab отсюда: https://github.com/ponces/treble_aosp/releases/download/v2025.05.13/aosp-arm64-ab-gapps-15.0-20250513.img.xz (SHA256 файла: a74775acbb9bc91d7f9ef13c4691865bcc37d9bf249c2538dbeec82a13657fa0). Распакуй xz и получишь img размером около 3.7 ГБ.
-
-```bash
+xz -d aosp-arm64-ab-gapps-15.0-20250513.img.xz
 adb reboot fastboot
 fastboot delete-logical-partition product_a
 fastboot delete-logical-partition product_b
 fastboot flash system aosp-arm64-ab-gapps-15.0-20250513.img
-fastboot -w
+fastboot -w          # ОБНУЛЯЕТ ДАННЫЕ — только при первой установке!
 fastboot reboot
 ```
+После первой загрузки AOSP 15 установите SukiSU Nova (и при необходимости модули из `modules/`) и дайте root.
 
-Если system_a уже достаточно большая, удалять product не обязательно. Но на стоке H.08 GSI не влезала без этого.
-
-### Модули
-
-Установи APK SukiSU Nova, затем в менеджере прошей `susfs4ksu-module.zip` и `realme_note_50_gsi_fix_module_fixed.zip`. Или через CLI:
-
+### 2. Ядро
 ```bash
-adb push modules/susfs4ksu-module.zip /data/local/tmp/
-adb push modules/realme_note_50_gsi_fix_module_fixed.zip /data/local/tmp/
-adb shell su -c "/data/adb/ksud module install /data/local/tmp/susfs4ksu-module.zip"
-adb shell su -c "/data/adb/ksud module install /data/local/tmp/realme_note_50_gsi_fix_module_fixed.zip"
-adb reboot
+adb shell 'sync; reboot fastboot'     # fastbootd
+fastboot flash boot boot/boot-enforcing.img
+fastboot reboot
+```
+После загрузки: `adb shell su -c id` должен вернуть `uid=0(root)`, ядро `5.15.189-android13-8-g9490e6a669f5-ab167`.
+
+### 3. Установка всей сборки с ПК
+Распакуйте релизный архив (или клонируйте репозиторий) и выполните:
+```bash
+chmod +x scripts/setup.sh
+scripts/setup.sh --with-kali --with-winlator
+```
+Опции:
+- `--flash-boot` — сразу прошить `boot/boot-enforcing.img` через fastbootd;
+- `--with-kali` — доустановить Kali-пакеты/firmware (нужен уже установленный Kali rootfs в NetHunter);
+- `--with-winlator` — установить `apps/Winlator_11.3.apk` (если положить его в `apps/`);
+- `--no-apps` — не ставить приложения из `apps/`.
+
+Скрипт сам:
+- пушит модули, firmware-overlay, `service.d`-скрипты и утилиты в `/data/adb/`;
+- включает настройки разработчика (тапы, координаты, буферы логов, freeform, «не выключать экран» и т.д.);
+- отключает верификатор пакетов и разрешает установку неизвестных приложений браузерам/магазинам/файловым менеджерам;
+- снимает ограничения RuStore (фон/storage/active bucket);
+- устанавливает OldApp Установщик, F-Droid, PCAPdroid, Hacker's Keyboard;
+- ставит `phone-ctl` в `~/.local/bin` и поднимает SSH-портал на `127.0.0.1:2222`.
+
+Перезагрузите телефон (`adb reboot`), чтобы применились модули/firmware overlay.
+
+### 4. OldApp Установщик по умолчанию
+Один раз откройте любой `.apk` из файлового менеджера/браузера/Telegram → в списке выберите **«OldApp Установщик»** → **«Всегда»**. Дальше все APK (в том числе старые Android 1.x–4.x) будут ставиться автоматически с обходом `targetSdk < 24`.
+
+### 5. Kali (NetHunter)
+Установите Kali chroot через приложение NetHunter (`Install Kali`, rootfs `/data/local/nhsystem/kali-arm64`), затем:
+```bash
+adb push scripts/setup-kali-tools.sh /data/local/tmp/
+adb shell 'chmod 755 /data/local/tmp/setup-kali-tools.sh; /data/local/tmp/setup-kali-tools.sh'
+```
+Будут установлены: hcxtools/hcxdumptool/mdk4/macchanger/airgeddon/tshark/tcpdump/hping3/hashcat/john/crunch/hydra/responder/impacket/smbclient/enum4linux-ng/nikto/gobuster/ffuf/dirb/whatweb/seclists/tor/proxychains4, firmware-realtek/atheros/mediatek/misc, wireless-regdb, rtl-433, rtl-sdr, hackrf, pcscd/pcsc-tools/libnfc/mfoc/mfcuk/proxmark3 и др. (см. `scripts/setup-kali-packages.txt`).
+
+---
+
+## Возможности сборки
+
+### Внешние USB Wi-Fi адаптеры (monitor mode / injection)
+Поддержаны: AR9271, CARL9170, RT5370/RT3070/RT3572/RT5572, MT7601U, MT7610U, MT7612U/MT7662U, RTL8188CU/RU/8192CU/8192EU (rtl8xxxu), RTL8187, ZD1211RW, RTL8188EUS/ETV, RTL8812AU/8814AU/8821AU, RTL8811CU/8821CU, RTL8812BU/8822BU.
+```sh
+adapterctl status
+adapterctl monitor wlan1     # перевести внешний адаптер в monitor mode
+adapterctl managed wlan1
+adapterctl channel wlan1 6
+```
+Встроенный `wlan0` (sprd_wlan_combo) поддерживает только managed/AP/P2P — для monitor/injection нужен внешний USB-адаптер через OTG. Проверка стека выполнена на `mac80211_hwsim`: захват radiotap/Probe Request работает.
+
+### BadUSB (USB HID-клавиатура)
+```sh
+badusb enable
+badusb type "Hello from RMX3834!"
+badusb key enter
+badusb key ctrl alt t
+badusb key gui r
+badusb status
+badusb disable
+```
+Создаёт композитное устройство HID Keyboard + ADB через configfs (`/dev/hidg0`); ADB остаётся доступен.
+
+### SDR / RTL-SDR / HackRF
+```sh
+rtl_test -t
+rtl_433 -f 433.92M -R 0
+rtl_fm -f 433.92M -s 200k -r 48k -
+hackrf_info
 ```
 
-Скрипт оптимизации:
+### NFC / RFID / смарт-карты (через USB-ридеры ACR122U, PN532, Proxmark3 и т.п.)
+```sh
+pcscd &
+pcsc_scan
+nfc-list
+mfoc -O card.mfd
+proxmark3
+```
+Встроенного NFC/ИК/Sub-GHz в телефоне нет — только через USB OTG-адаптеры.
 
-```bash
-adb push scripts/99-optimize.sh /data/adb/service.d/99-optimize.sh
-adb shell su -c "chmod 755 /data/adb/service.d/99-optimize.sh"
+### Windows-программы (Winlator 11.3)
+1. Скопируйте `.exe` в `/sdcard/Download/` (диск **D:** внутри Wine).
+2. Откройте Winlator → контейнер «Контейнер-1» → ▶.
+3. Запустите `.exe` из Проводника (диск D:).
+Ограничение: Unisoc T612 + Mali-G57; простые Win32-программы работают, тяжёлые 3D-игры могут тормозить. Если программа падает — смените графический драйвер на OpenGL/Gladio (LLVMpipe) и DX Wrapper на WineD3D.
+
+### Защищённый ПК-доступ (SSH/SFTP)
+- SSH-портал в Kali chroot на порту 2222.
+- По умолчанию слушает **только `127.0.0.1`**; с ПК доступ через USB: `adb forward tcp:2222 tcp:2222`.
+- Только ключи ed25519, пароли полностью отключены (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `UsePAM no`, `PermitRootLogin prohibit-password`, `MaxAuthTries 3`, `AllowTcpForwarding no`, `PermitTunnel no`).
+- LAN-режим только явно: `phone-ctl lan` / `pc-portal start lan` (слушает Wi-Fi IP, только ключи); вернуть USB-режим: `phone-ctl local`.
+- Управление ключами: `pc-portal add-key`, `list-keys`, `del-key <N>`, `fingerprint`.
+```sh
+phone-ctl setup
+phone-ctl connect
+phone-ctl shell "uname -a"
+phone-ctl push file.bin /sdcard/Download/
+phone-ctl pull /sdcard/Download/file.bin ./
+phone-ctl stop
 ```
 
-## Root и разрешения
+### Старые Android-приложения (вплоть до Android 1.x–4.x)
+- Android 15 блокирует `targetSdk < 24`; OldApp Установщик ставит их через `pm install -r -g --bypass-low-target-sdk-block`.
+- Автоматически снимает `REVIEW_REQUIRED`, выдаёт runtime-разрешения, включает `LEGACY_STORAGE`/`MANAGE_EXTERNAL_STORAGE`, фоновую работу и whitelist батареи.
+- 32-битные приложения работают (`zygote64_32`, `armeabi-v7a`/`armeabi`).
+- Проверено: AnyCut (`targetSdk=1`), AsciiCam (`targetSdk=14`, `minSdk=4`), rtl_tcp_andro (`targetSdk=19`, 32-bit), Prestissimo (`targetSdk=17`, 32-bit).
+```sh
+oldapp install old.apk
+oldapp list
+oldapp info <package>
+oldapp compat <package>
+oldapp launch <package>
+oldapp uninstall <package>
+```
 
-Root встроен в ядро, это не userspace-заглушка. /system/bin/su перенаправляется на ksud, поэтому `su -c id` работает и в ADB, и в приложениях после разрешения.
+### USB-serial / USB Ethernet / HID / Mass Storage / UVC
+- USB-serial: CH340/CH341, CP210x, FTDI, PL2303, generic usbserial, option (3G/4G-модемы).
+- USB Ethernet (RTL8152/8153, AX8817x/88179, CDC ECM/NCM), USB HID, Mass Storage, UVC-камеры — встроены в ядро.
 
-SukiSU по умолчанию спрашивает разрешение для каждого приложения. В этом проекте в allowlist были добавлены Root Checker, NetHunter, NetHunter Terminal, KeX и shell. Остальным приложениям нужно один раз нажать Разрешить в SukiSU или добавить их вручную.
+---
 
-ADB Root уже включён, поэтому `adb shell` сразу запускается от root. Если хочешь, чтобы обычные приложения тоже получали root без подтверждения, это делается профилями SukiSU или патчем allowlist в ядре, но готовым образом это не проверялось до конца, поэтому в сборку не входит.
+## Релизные ассеты
+В GitHub Release `v2.0` приложены:
+- `boot-enforcing.img`, `boot-permissive.img`
+- `rmx3834-modules-wifi.tar.xz`, `rmx3834-modules-usb.tar.xz`, `rmx3834-firmware-upper.tar.xz`
+- `rmx3834-scripts.tar.xz` (service.d, bin, pc, setup.sh, setup-kali-tools.sh, docs)
+- `OldAppInstaller.apk`, `F-Droid.apk`, `PCAPdroid.apk`, `HackersKeyboard.apk`
+- `Winlator_11.3.apk` (если загружен; иначе https://github.com/brunodev85/winlator/releases/tag/v11.3.0)
+- `RMX3834-AOSP15-Setup-v2.0.tar.xz` — всё вместе для распаковки и запуска `scripts/setup.sh`
+- `SHA256SUMS.txt`
 
-## Что работает
+## Безопасность и откат
+- Перед прошивкой ядра сделайте бэкап текущего boot: `adb shell 'su -c "dd if=/dev/block/by-name/boot_a of=/sdcard/boot-backup.img"'` (или используйте fastboot read-back).
+- Старый добрый boot из этой сессии: `boot-before-perf-backup.img` (не входит в релиз, хранится локально).
+- В релизе нет ваших ключей, `authorized_keys`, логов и аккаунтов. После установки сгенерируйте новый ключ ПК (`phone-ctl setup`).
+- Не включайте `lru_gen` вручную: на этом ядре возможен kernel panic.
 
-- Android 15, AOSP Launcher, Play Store, GMS, Gmail, Фото, Карты, Chrome.
-- 90 Гц, плавная яркость, обе камеры на уровне HAL.
-- Wi-Fi 5 ГГц и LTE. Проверено на MegaFon, сеть регистрируется.
-- SELinux Enforcing, статус загрузчика скрыт.
-- После перезагрузки root и ADB Root на месте.
-
-## Что не работает или работает не так
-
-- VoLTE на MegaFon не поднялся. В GSI-фиксах встроенный IMS APK от Android 14 падает на AOSP 15, поэтому com.spreadtrum.ims и watchdog отключены. Звонки должны идти через 2G/3G, это надо проверять на своём номере.
-- Нет Realme UI и фирменных приложений Realme. Для кого-то это плюс, для кого-то минус.
-- Патч безопасности GSI от 2025-05-05, он старее, чем был в стоке H.08.
-- Банковские приложения и приложения с Play Integrity могут ругаться на разблокированный загрузчик и root. SUSFS скрывает часть следов, но не гарантирует прохождение проверок.
-- TWRP не ставился, для прошивки используется fastbootd.
-- Kali NetHunter работает в chroot. Wi-Fi monitor mode, packet injection, HID и USB Arsenal требуют отдельного NetHunter-ядра, в этом GKI-ядре их нет.
-
-## NetHunter
-
-Скачивал полный rootfs arm64 отсюда: https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-full-arm64.tar.xz (SHA256: cc677eac68d6699873b1d617dda2957506665e71f9910923584248c80e1ec007).
-
-Приложения ставил из репозитория NetHunter Store: https://store.nethunter.com/repo/. Нужны NetHunter, NetHunter Terminal и KeX. Rootfs распакован в /data/local/nhsystem/kali-arm64. В NetHunter должно быть Running.
-
-## Сборка ядра
-
-Ядро собрано локально на Arch Linux, clang 23.1.7 и lld 23.1.7, без Docker.
-
-База: Android Common Kernel, тег `android13-5.15.189_r00`.
-
-Root: SukiSU-Nova, ветка builtin. SUSFS: ветка `gki-android13-5.15`.
-
-В gki_defconfig добавлены CONFIG_KSU, параметры CONFIG_KSU_SUSFS, CONFIG_ARCH_SPRD, CONFIG_ARM_PSCI_CPUIDLE_DOMAIN, CONFIG_PM_GENERIC_DOMAINS и прочее для нормального сна на UMS9230. В scripts/setlocalversion жёстко прописан суффикс `-android13-8-g9490e6a669f5-ab167`, чтобы совпасть со стоком. В policy/allowlist.c добавлено исключение для UID обычных приложений, чтобы su не требовал профиль на уровне ядра, но в готовом образе это работает только вместе с профилем SukiSU или после отдельной проверки.
-
-Вендорные модули не пересобирались, используются стоковые из vendor_boot. Поэтому версия ядра должна совпадать со стоком до символа.
-
-## Ссылки и благодарности
-
-- GSI: https://github.com/ponces/treble_aosp
-- SukiSU: https://github.com/SukiSU-Ultra/SukiSU-Ultra (сейчас проект перенесён в SukiSU-Nova)
-- SUSFS: https://gitlab.com/simonpunk/susfs4ksu
-- GKI-сборка под Note 50: https://github.com/real-erm/realme-note50-gki-susfs
-- GSI-фиксы под Note 50: https://github.com/real-erm/rmx3834_GSI_fixes
-- Разблокировка: https://github.com/TomKing062/CVE-2022-38694_unlock_bootloader и https://github.com/tranducquy0/rmx3834-unlock-kit
-- Ресурсы по стоку: https://github.com/itsnoly/RealmeNote50-Resources
-- Kali NetHunter: https://www.kali.org/get-kali/#kali-mobile
-
-## Предупреждение
-
-Всё делалось на конкретном экземпляре RMX3834export_15_H.08. На другой сборке или модели последствия могут быть другими. Разблокировка и прошивка стирают данные, а при ошибке можно получить кирпич. Стоковые boot и vendor_boot лучше сохранить заранее или скачать из RealmeNote50-Resources.
+## Ссылки
+- Исходники ядра/патчи SukiSU/SUSFS: репозиторий SukiSU-Nova, SUSFS4KSU, Android Common Kernel 5.15.
+- GSI: https://github.com/ponces/treble_aosp/releases/tag/v2025.05.13
+- Winlator: https://github.com/brunodev85/winlator
+- NetHunter: https://www.kali.org/docs/nethunter/

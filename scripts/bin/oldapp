@@ -1,0 +1,163 @@
+#!/system/bin/sh
+# oldapp - установка и совместимость старых Android-приложений (targetSdk < 24, вплоть до Android 4.x)
+# Android 15 блокирует установку APK с targetSdk < 24; скрипт ставит их через
+# --bypass-low-target-sdk-block и применяет настройки совместимости.
+
+TMP=/data/local/tmp/oldapp
+mkdir -p "$TMP" 2>/dev/null
+
+apply_compat() {
+  pkg=$1
+  # 1) снять ReviewPermissionsActivity (review-required) для всех разрешений
+  perms=$(dumpsys package "$pkg" 2>/dev/null | grep 'REVIEW_REQUIRED' | sed 's/^ *//; s/:.*//' | sort -u)
+  for perm in $perms; do
+    cmd package clear-permission-flags --user 0 "$pkg" "$perm" review-required >/dev/null 2>&1
+  done
+  # 2) выдать все runtime-разрешения (старые приложения не умеют запрашивать их по-новому)
+  cmd package grant --user 0 --all-permissions "$pkg" >/dev/null 2>&1 || cmd package grant --all-permissions "$pkg" >/dev/null 2>&1
+  # 3) доступ к файлам в старом режиме
+  cmd appops set --user 0 "$pkg" LEGACY_STORAGE allow >/dev/null 2>&1
+  cmd appops set --user 0 "$pkg" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1
+  # 4) фоновая работа и batery whitelist (полезно старым фоновым приложениям)
+  cmd appops set --user 0 "$pkg" RUN_IN_BACKGROUND allow >/dev/null 2>&1
+  cmd appops set --user 0 "$pkg" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+  dumpsys deviceidle whitelist +"$pkg" >/dev/null 2>&1
+  # 5) контрольная зачистка review-required (могли появиться после grant)
+  perms=$(dumpsys package "$pkg" 2>/dev/null | grep 'REVIEW_REQUIRED' | sed 's/^ *//; s/:.*//' | sort -u)
+  for perm in $perms; do
+    cmd package clear-permission-flags --user 0 "$pkg" "$perm" review-required >/dev/null 2>&1
+  done
+}
+
+pkg_info() {
+  pkg=$1
+  d=$(dumpsys package "$pkg" 2>/dev/null)
+  echo "  package: $pkg"
+  echo "$d" | sed -n 's/^ *versionCode=\([0-9]*\) minSdk=\([0-9]*\) targetSdk=\([0-9]*\)/  versionCode=\1 minSdk=\2 targetSdk=\3/p' | head -1
+  echo "$d" | sed -n 's/^ *versionName=\(.*\)/  versionName=\1/p' | head -1
+  echo "$d" | sed -n 's/^ *primaryCpuAbi=\(.*\)/  primaryCpuAbi=\1/p' | head -1
+  echo "$d" | sed -n 's/^ *secondaryCpuAbi=\(.*\)/  secondaryCpuAbi=\1/p' | head -1
+  rc=$(echo "$d" | grep -c 'REVIEW_REQUIRED')
+  echo "  review_required_flags=$rc"
+}
+
+snapshot_pkgs() {
+  pm list packages -3 2>/dev/null | sort > "$1"
+}
+
+detect_pkg() {
+  before=$1; after=$2
+  pkg=$(grep -Fxv -f "$before" "$after" 2>/dev/null | head -1 | sed 's/^package://')
+  if [ -z "$pkg" ]; then
+    # обновление уже установленного пакета: ищем самый свежий lastUpdateTime (ISO-строка)
+    best=$(for p in $(pm list packages -3 2>/dev/null | sed 's/^package://'); do
+      t=$(dumpsys package "$p" 2>/dev/null | sed -n 's/^ *lastUpdateTime=//p' | head -1)
+      [ -n "$t" ] && printf '%s|%s\n' "$t" "$p"
+    done | sort -r | head -1 | cut -d'|' -f2)
+    pkg=$best
+  fi
+  echo "$pkg"
+}
+
+cmd_install() {
+  [ $# -ge 1 ] || { echo "Использование: oldapp install <apk> [apk...]"; return 1; }
+  rc_all=0
+  for apk in "$@"; do
+    if [ ! -f "$apk" ]; then echo "Файл не найден: $apk"; rc_all=1; continue; fi
+    echo "=== Установка: $apk ==="
+    before="$TMP/.before"; after="$TMP/.after"
+    snapshot_pkgs "$before"
+    # копируем APK в /data/local/tmp (чтобы pm не читал из /sdcard под SELinux)
+    src="$apk"
+    if [ "$apk" != "$TMP/install.apk" ]; then
+      if cp -f "$apk" "$TMP/install.apk" 2>/dev/null; then src="$TMP/install.apk"; fi
+    fi
+    out=$(pm install -r -g --bypass-low-target-sdk-block "$src" 2>&1)
+    echo "$out" | tail -n 2
+    if echo "$out" | grep -q "Success"; then
+      snapshot_pkgs "$after"
+      pkg=$(detect_pkg "$before" "$after")
+      if [ -n "$pkg" ]; then
+        apply_compat "$pkg"
+        echo "Совместимость применена:"
+        pkg_info "$pkg"
+      else
+        echo "Установлено, но не удалось определить package name"
+      fi
+    else
+      echo "Ошибка установки (см. сообщение выше)"
+      rc_all=1
+    fi
+  done
+  rm -f "$TMP/.before" "$TMP/.after"
+  return $rc_all
+}
+
+cmd_list() {
+  echo "Старые приложения (targetSdk < 24):"
+  found=0
+  for p in $(pm list packages -3 2>/dev/null | sed 's/^package://' | sort); do
+    d=$(dumpsys package "$p" 2>/dev/null)
+    line=$(echo "$d" | sed -n 's/^ *versionCode=\([0-9]*\) minSdk=\([0-9]*\) targetSdk=\([0-9]*\).*/\3 \2/p' | head -1)
+    [ -n "$line" ] || continue
+    t=${line%% *}; m=${line##* }
+    if [ "$t" -lt 24 ] 2>/dev/null; then
+      rc=$(echo "$d" | grep -c 'REVIEW_REQUIRED')
+      printf "  %-42s target=%-3s min=%-3s review_flags=%s\n" "$p" "$t" "$m" "$rc"
+      found=1
+    fi
+  done
+  [ "$found" = 1 ] || echo "  (нет)"
+}
+
+cmd_info() {
+  pkg=$1
+  [ -n "$pkg" ] || { echo "Использование: oldapp info <package>"; return 1; }
+  pkg_info "$pkg"
+}
+
+cmd_compat() {
+  [ $# -ge 1 ] || { echo "Использование: oldapp compat <package>"; return 1; }
+  for pkg in "$@"; do
+    echo "=== Совместимость: $pkg ==="
+    apply_compat "$pkg"
+    pkg_info "$pkg"
+  done
+}
+
+cmd_launch() {
+  pkg=$1
+  [ -n "$pkg" ] || { echo "Использование: oldapp launch <package>"; return 1; }
+  apply_compat "$pkg"
+  comp=$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$pkg" 2>/dev/null | tail -n 1 | tr -d '\r')
+  if [ -z "$comp" ] || ! echo "$comp" | grep -q '/'; then
+    echo "Не найдена launcher-активность для $pkg"
+    return 1
+  fi
+  echo "Запуск: $comp"
+  am start -n "$comp" 2>&1 | tail -n 3
+}
+
+cmd_uninstall() {
+  [ $# -ge 1 ] || { echo "Использование: oldapp uninstall <package>"; return 1; }
+  for pkg in "$@"; do pm uninstall "$pkg" 2>&1 | tail -n 1; done
+}
+
+case "$1" in
+  install) shift; cmd_install "$@" ;;
+  list) cmd_list ;;
+  info) shift; cmd_info "$@" ;;
+  compat) shift; cmd_compat "$@" ;;
+  launch) shift; cmd_launch "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  *)
+    echo "oldapp - совместимость старых Android-приложений (Android 4.x+, targetSdk < 24)"
+    echo "  oldapp install <apk> [apk...]   установить старый APK с обходом блокировки targetSdk"
+    echo "                                  (авто: -g разрешения, снятие review-required, legacy storage)"
+    echo "  oldapp list                     список установленных старых приложений (targetSdk < 24)"
+    echo "  oldapp info <package>           информация о пакете (target/minSdk, ABI, review флаги)"
+    echo "  oldapp compat <package>         применить настройки совместимости к уже установленному"
+    echo "  oldapp launch <package>         применить совместимость и запустить приложение"
+    echo "  oldapp uninstall <package>      удалить приложение"
+    ;;
+esac
