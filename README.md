@@ -51,6 +51,16 @@
   - `pc-portal` — SSH/SFTP-сервер в Kali chroot (только по ключам, пароли отключены).
 - `scripts/pc/phone-ctl` — ПК-хелпер: `setup/connect/shell/sftp/push/pull/status/stop/lan/local/key/app-install/oldapp`.
 
+### Локальный полный бэкап APK (`apps-local/`, не в публичном GitHub)
+Для личного восстановления «всего как сейчас» все установленные на телефоне APK
+(включая проприетарные и split-APK, ~3.6 ГБ) можно положить в папку `apps-local/`
+рядом со `scripts/setup.sh`. Скрипт `setup.sh` автоматически установит все APK из
+`apps-local/` (включая split-APK через `adb install-multiple`, с `-g` и обходом
+`targetSdk<24`; для старых приложений применит `oldapp compat`).
+В публичный репозиторий и релиз проприетарные APK не загружаются по лицензионным
+причинам — они есть только в локальном архиве `RMX3834-AOSP15-Full-Local-v2.1.tar.zst`
+на ПК, созданном из этого телефона.
+
 ### Приложения (`apps/`)
 - `OldAppInstaller.apk` — установщик старых APK (`com.rmx3834.oldapp`), перехватывает открытие APK; исходники в `oldapp-src/`.
 - `F-Droid.apk`, `PCAPdroid.apk`, `HackersKeyboard.apk` — FOSS-приложения.

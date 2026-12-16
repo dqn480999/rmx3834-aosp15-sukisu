@@ -10,6 +10,7 @@ FLASH_BOOT=0
 WITH_KALI=0
 WITH_WINLATOR=0
 WITH_APPS=1
+WITH_LOCAL_APPS=1
 
 for arg in "$@"; do
   case "$arg" in
@@ -17,7 +18,8 @@ for arg in "$@"; do
     --with-kali) WITH_KALI=1 ;;
     --with-winlator) WITH_WINLATOR=1 ;;
     --no-apps) WITH_APPS=0 ;;
-    -h|--help) echo "Usage: $0 [--flash-boot] [--with-kali] [--with-winlator] [--no-apps]"; exit 0 ;;
+    --no-local-apps) WITH_LOCAL_APPS=0 ;;
+    -h|--help) echo "Usage: $0 [--flash-boot] [--with-kali] [--with-winlator] [--no-apps] [--no-local-apps]"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -115,6 +117,28 @@ if [ "$WITH_APPS" = "1" ]; then
   for apk in "$ROOT"/apps/*.apk; do
     [ -f "$apk" ] || continue
     "$ADB" install -r "$apk" >/dev/null 2>&1 && echo "installed $(basename "$apk")" || echo "skip/failed $(basename "$apk")"
+  done
+fi
+
+if [ "$WITH_LOCAL_APPS" = "1" ] && [ -d "$ROOT/apps-local" ]; then
+  say "Installing ALL local APKs from apps-local (personal backup, including splits)"
+  for dir in "$ROOT"/apps-local/*/; do
+    [ -d "$dir" ] || continue
+    pkg="$(basename "$dir")"
+    [ "$pkg" = "com.rmx3834.oldapp" ] && continue
+    mapfile -t apks < <(find "$dir" -maxdepth 1 -name '*.apk' | sort)
+    [ "${#apks[@]}" -gt 0 ] || continue
+    if [ "${#apks[@]}" -eq 1 ]; then
+      "$ADB" install -r -g --bypass-low-target-sdk-block "${apks[0]}" >/dev/null 2>&1 || "$ADB" install -r -g "${apks[0]}" >/dev/null 2>&1 || { echo "FAILED $pkg"; continue; }
+    else
+      "$ADB" install-multiple -r -g --bypass-low-target-sdk-block "${apks[@]}" >/dev/null 2>&1 || "$ADB" install-multiple -r -g "${apks[@]}" >/dev/null 2>&1 || { echo "FAILED $pkg (splits)"; continue; }
+    fi
+    echo "installed $pkg (${#apks[@]} apk)"
+    ts="$("$ADB" shell "dumpsys package $pkg 2>/dev/null | sed -n 's/.*targetSdk=\([0-9]*\).*/\1/p' | head -1" | tr -d '\r')"
+    if [ -n "$ts" ] && [ "$ts" -lt 24 ] 2>/dev/null; then
+      "$ADB" shell "/data/adb/bin/oldapp compat $pkg" >/dev/null 2>&1 || true
+    fi
+    "$ADB" shell "cmd appops set --user 0 $pkg REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1; am set-standby-bucket $pkg active >/dev/null 2>&1" || true
   done
 fi
 
