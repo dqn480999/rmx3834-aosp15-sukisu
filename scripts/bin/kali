@@ -1,0 +1,162 @@
+#!/system/bin/sh
+# kali - интеграция Kali Linux в систему Android (RMX3834)
+# Запуск команд/шелла и GUI-десктопа (XFCE через noVNC в Chrome) без перезагрузки.
+# Использование:
+#   kali shell                 интерактивный shell Kali (chroot)
+#   kali exec <команда...>     выполнить команду в Kali
+#   kali gui [start|stop|status]  запустить/остановить Linux-десктоп в браузере
+#   kali mounts                проверить/подмонтировать /proc,/sys,/sdcard,/storage,USB,DRI
+#   kali status                состояние Kali, монтирований и GUI
+
+R=/data/local/nhsystem/kali-arm64
+BB=/data/adb/ksu/bin/busybox
+[ -x "$BB" ] || BB=busybox
+URL="http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=remote&reconnect=true"
+
+bind_private() {
+  src=$1; rel=$2; tgt=$R/$rel
+  mkdir -p "$tgt" 2>/dev/null
+  if ! grep -q " $tgt " /proc/self/mountinfo 2>/dev/null; then
+    mount --bind "$src" "$tgt" 2>/dev/null && mount --make-private "$tgt" 2>/dev/null
+  fi
+}
+
+ensure_mounts() {
+  [ -d "$R/usr" ] || { echo "Kali rootfs не найден: $R"; return 1; }
+  bind_private /proc proc
+  bind_private /sys sys
+  bind_private /sdcard sdcard
+  bind_private /storage storage
+  # rootfs /dev обычно уже разделяет /dev Android; но если DRI/USB/tun отсутствуют — добавляем точечно
+  if [ -d /dev/dri ] && [ ! -d "$R/dev/dri" ]; then
+    mkdir -p "$R/dev/dri" 2>/dev/null
+    mount --bind /dev/dri "$R/dev/dri" 2>/dev/null
+  fi
+  if [ -d /dev/bus/usb ] && [ ! -d "$R/dev/bus/usb" ]; then
+    mkdir -p "$R/dev/bus/usb" 2>/dev/null
+    mount --bind /dev/bus/usb "$R/dev/bus/usb" 2>/dev/null
+  fi
+  if [ -e /dev/net/tun ] && [ ! -e "$R/dev/net/tun" ]; then
+    mkdir -p "$R/dev/net" 2>/dev/null; touch "$R/dev/net/tun" 2>/dev/null
+    mount --bind /dev/net/tun "$R/dev/net/tun" 2>/dev/null
+  fi
+  # DNS: шлюз текущей сети + резерв
+  GW=$(ip route get 8.8.8.8 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+  [ -n "$GW" ] || GW=$(getprop dhcp.wlan0.gateway 2>/dev/null)
+  [ -n "$GW" ] || GW=192.168.0.1
+  {
+    echo "nameserver $GW"
+    echo "nameserver 1.1.1.1"
+    echo "nameserver 8.8.8.8"
+  } > "$R/etc/resolv.conf" 2>/dev/null
+  mkdir -p "$R/tmp/.X11-unix" "$R/tmp/runtime-root" 2>/dev/null
+  chmod 1777 "$R/tmp/.X11-unix" 2>/dev/null
+  chmod 700 "$R/tmp/runtime-root" 2>/dev/null
+}
+
+kali_chroot() {
+  "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/root TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 DISPLAY=:1 \
+    "$@"
+}
+
+open_url() {
+  url="$1"
+  if command -v am >/dev/null 2>&1; then
+    am start -a android.intent.action.VIEW -d "$url" >/dev/null 2>&1 && return 0
+  fi
+  if command -v nsenter >/dev/null 2>&1; then
+    nsenter -t 1 -m -- env -i PATH=/system/bin:/system/xbin ANDROID_ROOT=/system ANDROID_DATA=/data \
+      ANDROID_ART_ROOT=/apex/com.android.art ANDROID_I18N_ROOT=/apex/com.android.i18n \
+      ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_STORAGE=/storage \
+      /system/bin/am start -a android.intent.action.VIEW -d "$url" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+case "$1" in
+  shell)
+    ensure_mounts
+    exec "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 DISPLAY=:1 /bin/bash -l
+    ;;
+  exec)
+    shift
+    ensure_mounts
+    [ $# -gt 0 ] || { echo "Использование: kali exec <команда...>"; exit 1; }
+    exec "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 DISPLAY=:1 "$@"
+    ;;
+  mounts)
+    ensure_mounts
+    echo "proc:    $(grep -c " $R/proc " /proc/self/mountinfo) $( [ -r "$R/proc/cpuinfo" ] && echo OK || echo NO )"
+    echo "sys:     $(grep -c " $R/sys " /proc/self/mountinfo) $( [ -d "$R/sys/class/net" ] && echo OK || echo NO )"
+    echo "sdcard:  $(grep -c " $R/sdcard " /proc/self/mountinfo) $( [ -d "$R/sdcard/Download" ] && echo OK || echo NO )"
+    echo "storage: $(grep -c " $R/storage " /proc/self/mountinfo)"
+    [ -d "$R/dev/dri" ] && echo "dri:     $(ls "$R/dev/dri" 2>/dev/null | tr '\n' ' ')"
+    [ -e "$R/dev/bus/usb" ] && echo "usb:     $(ls "$R/dev/bus/usb" 2>/dev/null | tr '\n' ' ')"
+    [ -e "$R/dev/net/tun" ] && echo "tun:     OK"
+    echo "resolv:  $(head -1 "$R/etc/resolv.conf" 2>/dev/null)"
+    ;;
+  gui)
+    shift
+    action=${1:-start}
+    ensure_mounts || exit 1
+    if [ ! -x "$R/usr/local/bin/kali-desktop" ]; then
+      echo "Ошибка: в Kali не установлен kali-desktop (нужны Xvfb/xfce4/x11vnc/websockify)"
+      exit 1
+    fi
+    case "$action" in
+      start)
+        out=$("$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+          HOME=/root LANG=C.UTF-8 DISPLAY=:1 /usr/local/bin/kali-desktop start 2>&1)
+        echo "$out"
+        if echo "$out" | grep -q "http://127.0.0.1:6080"; then
+          if open_url "$URL"; then echo "Открываю десктоп в браузере..."; else echo "Открой вручную: $URL"; fi
+        fi
+        ;;
+      stop)
+        "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+          HOME=/root LANG=C.UTF-8 /usr/local/bin/kali-desktop stop
+        ;;
+      restart)
+        "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+          HOME=/root LANG=C.UTF-8 DISPLAY=:1 /usr/local/bin/kali-desktop restart
+        open_url "$URL" || true
+        ;;
+      status|"")
+        "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+          HOME=/root LANG=C.UTF-8 /usr/local/bin/kali-desktop status
+        ;;
+      open)
+        if open_url "$URL"; then echo "Открываю $URL"; else echo "Открой вручную: $URL"; fi
+        ;;
+      *) echo "Использование: kali gui [start|stop|restart|status|open]";;
+    esac
+    ;;
+  app)
+    shift
+    [ $# -gt 0 ] || { echo "Использование: kali app <gui-программа...>"; exit 1; }
+    ensure_mounts
+    "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root TERM="${TERM:-xterm-256color}" LANG=C.UTF-8 DISPLAY=:1 XDG_RUNTIME_DIR=/tmp/runtime-root \
+      /bin/bash -c 'setsid "$@" >/dev/null 2>&1 < /dev/null &' bash "$@"
+    echo "Запущено в Kali GUI: $*"
+    ;;
+  status)
+    echo "=== Kali ($R) ==="
+    [ -d "$R/usr" ] && echo "rootfs: OK ($(du -sh "$R" 2>/dev/null | cut -f1))" || echo "rootfs: НЕТ"
+    echo "mounts: proc=$(grep -c " $R/proc " /proc/self/mountinfo) sys=$(grep -c " $R/sys " /proc/self/mountinfo) sdcard=$(grep -c " $R/sdcard " /proc/self/mountinfo)"
+    "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root LANG=C.UTF-8 /usr/local/bin/kali-desktop status 2>/dev/null || true
+    ;;
+  *)
+    echo "kali - Kali Linux в системе Android"
+    echo "  kali shell                 интерактивный shell Kali"
+    echo "  kali exec <команда...>     выполнить команду в Kali"
+    echo "  kali gui [start|stop|status|restart|open]  Linux-десктоп (XFCE) в браузере (noVNC)"
+    echo "  kali app <программа...>    запустить GUI-программу в десктопе (DISPLAY=:1)"
+    echo "  kali mounts                проверить монтирования (/proc,/sys,/sdcard,/storage,dri,usb,tun)"
+    echo "  kali status                статус Kali и GUI"
+    ;;
+esac

@@ -23,11 +23,14 @@ if [ -n "$GW" ]; then
   echo "resolv.conf -> $GW"
 fi
 
-# Copy adapterctl helper into Kali
+# Copy adapterctl and kali-desktop helpers into Kali
 mkdir -p "$R/usr/local/bin"
 [ -f /data/adb/bin/adapterctl ] && cp /data/adb/bin/adapterctl "$R/usr/local/bin/adapterctl" && chmod 755 "$R/usr/local/bin/adapterctl"
+[ -f /data/adb/bin/kali-desktop ] && cp /data/adb/bin/kali-desktop "$R/usr/local/bin/kali-desktop" && chmod 755 "$R/usr/local/bin/kali-desktop"
+# GUI-десктоп XFCE для kali gui (если ещё не установлен)
+"$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DEBIAN_FRONTEND=noninteractive /bin/bash -c "dpkg -s x11vnc >/dev/null 2>&1 || apt-get install -y --no-install-recommends xfce4-terminal x11vnc xvfb novnc websockify dbus-x11 xterm"
 
-PKGS="hcxtools hcxdumptool mdk4 macchanger tcpdump tshark hping3 nikto gobuster ffuf dirb dnsutils whois netcat-openbsd socat proxychains4 tor hydra john crunch whatweb smbclient enum4linux-ng dsniff ettercap-text-only responder impacket-scripts airgeddon hashcat seclists firmware-realtek firmware-atheros firmware-mediatek firmware-misc-nonfree wireless-regdb iw firmware-linux-free firmware-zd1211 rtl-433 rtl-sdr pcscd pcsc-tools libnfc-bin libnfc-examples mfoc mfcuk proxmark3 hackrf"
+PKGS="hcxtools hcxdumptool mdk4 macchanger tcpdump tshark hping3 nikto gobuster ffuf dirb dnsutils whois netcat-openbsd socat proxychains4 tor hydra john crunch whatweb smbclient enum4linux-ng dsniff ettercap-text-only responder impacket-scripts airgeddon hashcat seclists firmware-realtek firmware-atheros firmware-mediatek firmware-misc-nonfree wireless-regdb iw firmware-linux-free firmware-zd1211 rtl-433 rtl-sdr pcscd pcsc-tools libnfc-bin libnfc-examples mfoc mfcuk proxmark3 hackrf xfce4-terminal x11vnc xvfb novnc websockify dbus-x11 xterm"
 
 echo "Installing packages: $PKGS"
 "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DEBIAN_FRONTEND=noninteractive /bin/bash -c "apt-get update && apt-get install -y --no-install-recommends $PKGS && apt-get clean"

@@ -1,0 +1,81 @@
+#!/bin/bash
+# Kali desktop manager (runs INSIDE Kali chroot): Xvfb + XFCE + x11vnc + noVNC
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root
+export LANG=C.UTF-8
+P=/run/kali-gui
+D=1
+mkdir -p "$P" /tmp/.X11-unix /tmp/runtime-root 2>/dev/null
+chmod 1777 /tmp/.X11-unix 2>/dev/null
+chmod 700 /tmp/runtime-root 2>/dev/null
+
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+
+stop_all() {
+  for n in websockify x11vnc xfce xvfb; do
+    pf="$P/$n.pid"
+    if [ -f "$pf" ]; then
+      pid=$(cat "$pf" 2>/dev/null)
+      if [ -n "$pid" ]; then
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+        sleep 0.2
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+      fi
+      rm -f "$pf"
+    fi
+  done
+  rm -f /tmp/.X${D}-lock /tmp/.X11-unix/X${D}
+}
+
+start_all() {
+  stop_all
+  # Xvfb
+  setsid nohup Xvfb :${D} -screen 0 1280x720x24 -nolisten tcp -ac >/var/log/kali-xvfb.log 2>&1 < /dev/null &
+  echo $! > "$P/xvfb.pid"
+  ok=0
+  for i in $(seq 1 50); do
+    [ -S /tmp/.X11-unix/X${D} ] && { ok=1; break; }
+    sleep 0.2
+  done
+  if [ "$ok" != 1 ]; then
+    echo "Xvfb не запустился"; tail -n 8 /var/log/kali-xvfb.log 2>/dev/null; return 1
+  fi
+  # XFCE session with its own dbus session
+  setsid nohup env DISPLAY=:${D} XDG_RUNTIME_DIR=/tmp/runtime-root HOME=/root LANG=C.UTF-8 \
+    dbus-run-session -- xfce4-session >/var/log/kali-xfce.log 2>&1 < /dev/null &
+  echo $! > "$P/xfce.pid"
+  sleep 2
+  # x11vnc (localhost only)
+  setsid nohup x11vnc -display :${D} -localhost -rfbport 5900 -forever -shared -noxdamage -noshm -xkb -repeat -nopw \
+    >/var/log/kali-x11vnc.log 2>&1 < /dev/null &
+  echo $! > "$P/x11vnc.pid"
+  # wait for vnc port
+  for i in $(seq 1 40); do
+    (echo >/dev/tcp/127.0.0.1/5900) >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  # noVNC/websockify on localhost:6080
+  setsid nohup websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900 \
+    >/var/log/kali-novnc.log 2>&1 < /dev/null &
+  echo $! > "$P/websockify.pid"
+  sleep 1
+  echo "Kali desktop запущен: http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=remote&reconnect=true"
+}
+
+status_all() {
+  echo "Xvfb:       $(alive "$P/xvfb.pid" && echo running || echo stopped)"
+  echo "xfce4:      $(alive "$P/xfce.pid" && echo running || echo stopped)"
+  echo "x11vnc:     $(alive "$P/x11vnc.pid" && echo running || echo stopped)"
+  echo "websockify: $(alive "$P/websockify.pid" && echo running || echo stopped)"
+  if alive "$P/websockify.pid"; then
+    echo "URL: http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=remote&reconnect=true"
+  fi
+}
+
+case "$1" in
+  start) start_all ;;
+  stop) stop_all; echo "Kali desktop остановлен" ;;
+  restart) start_all ;;
+  status) status_all ;;
+  *) echo "kali-desktop start|stop|restart|status";;
+esac

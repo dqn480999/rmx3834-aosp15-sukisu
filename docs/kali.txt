@@ -1,0 +1,52 @@
+Kali Linux как часть системы (RMX3834, AOSP 15, root)
+========================================================
+Kali rootfs: /data/local/nhsystem/kali-arm64 (нативные ARM64-бинарники Linux,
+работают на ядре Android без эмуляции). Управление: /data/adb/bin/kali
+
+Команды:
+  kali shell                     интерактивный shell Kali (chroot)
+  kali exec <команда...>         выполнить команду в Kali
+  kali mounts                    проверить/подмонтировать окружение
+  kali status                    статус Kali и GUI
+  kali gui start                 запустить Linux-десктоп XFCE в Chrome (noVNC)
+  kali gui stop / status / restart / open
+  kali app <программа...>        запустить GUI-программу в десктопе (DISPLAY=:1)
+
+GUI-десктоп (без перепрошивки и без потери Android):
+  kali gui start
+  -> запускает Xvfb :1 (1280x720), XFCE (xfce4-session), x11vnc (только
+     127.0.0.1:5900, без пароля, localhost), websockify/noVNC (127.0.0.1:6080)
+  -> автоматически открывает Chrome:
+     http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=remote&reconnect=true
+  В браузере — обычный рабочий стол Linux (XFCE): мышь/клавиатура работают
+  через касания, можно запускать xfce4-terminal, thunar, mousepad, браузер,
+  Wireshark, LibreOffice и любые установленные Linux-программы.
+  Примеры:
+    kali app xfce4-terminal
+    kali app firefox-esr
+    kali exec wireshark
+  Остановить: kali gui stop (освобождает RAM; Android и ADB не затрагиваются).
+
+Интеграция с системой/железом:
+  - /proc, /sys, /sdcard, /storage подмонтируются автоматически;
+  - /dev/dri (GPU card0), /dev/net/tun, USB (/dev/bus/usb), /dev/snd — доступны
+    внутри Kali (rootfs /dev разделяет устройства Android);
+  - сеть и DNS: используется сеть Android; resolv.conf обновляется при запуске
+    (шлюз текущей сети + резерв 1.1.1.1/8.8.8.8);
+  - все инструменты Kali (nmap, sqlmap, msfconsole, hcxdumptool, aircrack-ng,
+    bettercap, wireshark/tshark, rtl_433, rtl_test, libnfc, pcscd, proxmark3,
+    hashcat, john и т.д.) запускаются нативно;
+  - USB-адаптеры (Wi-Fi monitor/injection, RTL-SDR, NFC/RFID, USB-serial)
+    доступны через OTG; для Wi-Fi: adapterctl monitor wlan1.
+
+Установленные для GUI пакеты Kali:
+  xfce4, xfce4-terminal, thunar, mousepad, xvfb, x11vnc, novnc, websockify,
+  dbus-x11, xterm, xfce4-session.
+
+Ограничения:
+  - Графический вывод идёт через VNC/noVNC (Xvfb, программный рендеринг):
+    3D-ускорение в десктопе не используется (GPU /dev/dri доступен, но Xvfb
+    рисует CPU); для игр/3D используйте Android-приложения/Winlator.
+  - Звук из Kali-десктопа в Android пока не проброшен.
+  - GSI-образ и Kali rootfs (~16 ГБ) не входят в GitHub-релиз; rootfs ставится
+    через NetHunter, затем scripts/setup-kali-tools.sh.

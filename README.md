@@ -193,6 +193,25 @@ proxmark3
 3. Запустите `.exe` из Проводника (диск D:).
 Ограничение: Unisoc T612 + Mali-G57; простые Win32-программы работают, тяжёлые 3D-игры могут тормозить. Если программа падает — смените графический драйвер на OpenGL/Gladio (LLVMpipe) и DX Wrapper на WineD3D.
 
+
+### Kali как часть системы + Linux-десктоп нативно (`kali`)
+```sh
+kali shell                  # интерактивный shell Kali (chroot)
+kali exec nmap -sn 192.168.0.0/24
+kali gui start              # XFCE-десктоп в Chrome через noVNC (localhost:6080)
+kali app xfce4-terminal     # запустить GUI-программу в десктопе
+kali gui stop / status / open
+kali mounts                 # проверить /proc,/sys,/sdcard,/storage,dri,usb,tun
+```
+- `kali gui start` поднимает Xvfb :1 (1280x720), XFCE, x11vnc (только 127.0.0.1:5900)
+  и websockify/noVNC (127.0.0.1:6080), затем открывает Chrome с десктопом.
+- Внутри Kali доступны нативные ARM64-программы, /sdcard, /storage, сеть/DNS Android,
+  /dev/dri, /dev/net/tun, USB-устройства; GUI-программы запускаются через `kali app`.
+- Устанавливаются пакеты: xfce4-terminal, x11vnc, xvfb, novnc, websockify,
+  dbus-x11, xterm (плюс уже установленный XFCE).
+- Подробно: docs/kali.txt. Ограничения: Xvfb программный рендеринг (без GPU 3D),
+  звук из Kali-десктопа не проброшен; Kali rootfs в GitHub не входит.
+
 ### Защищённый ПК-доступ (SSH/SFTP)
 - SSH-портал в Kali chroot на порту 2222.
 - По умолчанию слушает **только `127.0.0.1`**; с ПК доступ через USB: `adb forward tcp:2222 tcp:2222`.
