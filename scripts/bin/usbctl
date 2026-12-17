@@ -1,0 +1,315 @@
+#!/system/bin/sh
+# usbctl - универсальные USB-режимы Realme Note 50: ADB/MTP/PTP + HID(BadUSB),
+# Mass Storage (флешка), ACM serial, ECM/NCM/RNDIS сеть, MIDI, combo, host-инфо.
+# ВАЖНО: смена gadget-режима переподключает USB; ADB сохраняется в custom-режимах.
+# Рабочие команды выполняются в фоне (setsid), лог: /data/local/tmp/usbctl.log
+
+G=/config/usb_gadget/g1
+CFG=$G/configs/b.1
+FUNCS=$G/functions
+LOG=/data/local/tmp/usbctl.log
+BB=/data/adb/ksu/bin/busybox
+IMG=/data/adb/usb_share.img
+R=/data/local/nhsystem/kali-arm64
+HID_DESC_B64="BQEJBqEBBQcZ4CnnFQAlAXUBlQiBApUBdQiBAZUFdQEFCBkBKQWRApUBdQORAZUGdQgVACVlBQcZACllgQDA"
+UDC_NAME=$(ls /sys/class/udc 2>/dev/null | head -1)
+[ -n "$UDC_NAME" ] || UDC_NAME=musb-hdrc.1.auto
+
+log() { echo "$*" >> "$LOG"; }
+
+next_link() {
+  i=5
+  while [ -e "$CFG/f$i" ] || [ -L "$CFG/f$i" ]; do i=$((i+1)); done
+  echo "f$i"
+}
+
+add_link() {
+  # $1 = function dir name
+  lnk=$(next_link)
+  ln -s "/config/usb_gadget/g1/functions/$1" "$CFG/$lnk" || return 1
+  log "linked $lnk -> $1"
+  return 0
+}
+
+remove_extra() {
+  # remove links f5+ (ours); base f1-f4 managed by restore_base_links
+  for l in "$CFG"/f*; do
+    [ -L "$l" ] || continue
+    bn=$(basename "$l")
+    case "$bn" in f1|f2|f3|f4) continue;; esac
+    rm -f "$l"
+  done
+  # release mass storage backing file and remove functions created by usbctl
+  [ -e "$FUNCS/mass_storage.gs6/lun.0/file" ] && echo "" > "$FUNCS/mass_storage.gs6/lun.0/file" 2>/dev/null
+  for f in hid.usb0 acm.usb0 ecm.usb0 ncm.usb0; do
+    [ -d "$FUNCS/$f" ] && rmdir "$FUNCS/$f" 2>/dev/null
+  done
+}
+
+restore_base_links() {
+  # clean ADB baseline: f1=ffs.adb, f2..f4=sprdgser.gs0..2 (if present)
+  for l in "$CFG"/f*; do [ -L "$l" ] && rm -f "$l"; done
+  if [ -d "$FUNCS/ffs.adb" ]; then
+    ln -s /config/usb_gadget/g1/functions/ffs.adb "$CFG/f1" 2>/dev/null
+  fi
+  idx=2
+  for f in sprdgser.gs0 sprdgser.gs1 sprdgser.gs2; do
+    if [ -d "$FUNCS/$f" ]; then
+      ln -s "/config/usb_gadget/g1/functions/$f" "$CFG/f$idx" 2>/dev/null
+      idx=$((idx+1))
+    fi
+  done
+}
+
+do_reset() {
+  exec >>"$LOG" 2>&1
+  log "=== reset $(date) ==="
+  setprop sys.usb.config usbcustom
+  echo none > "$G/UDC" 2>/dev/null
+  sleep 0.4
+  remove_extra
+  restore_base_links
+  setprop sys.usb.config adb
+  sleep 0.5
+  if [ "$(cat "$G/UDC" 2>/dev/null)" != "$UDC_NAME" ]; then
+    echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+  fi
+  sleep 0.4
+  log "after reset: UDC=$(cat $G/UDC 2>/dev/null) state=$(getprop sys.usb.state) config=$(getprop sys.usb.config)"
+  log "=== reset done $(date) ==="
+}
+
+apply_one() {
+  # $1 = function name
+  case "$1" in
+    hid)
+      mkdir -p "$FUNCS/hid.usb0" 2>/dev/null
+      echo 1 > "$FUNCS/hid.usb0/protocol" 2>/dev/null
+      echo 1 > "$FUNCS/hid.usb0/subclass" 2>/dev/null
+      echo 8 > "$FUNCS/hid.usb0/report_length" 2>/dev/null
+      echo "$HID_DESC_B64" | base64 -d > "$FUNCS/hid.usb0/report_desc" 2>/dev/null
+      add_link hid.usb0 && log "added HID keyboard (/dev/hidg0)"
+      ;;
+    storage)
+      img=${USB_IMAGE:-$IMG}
+      if [ ! -f "$img" ]; then log "SKIP storage: image $img not found (run: usbctl storage init 2048)"; return 1; fi
+      echo "$img" > "$FUNCS/mass_storage.gs6/lun.0/file" 2>/dev/null || { log "SKIP storage: cannot set image"; return 1; }
+      echo 0 > "$FUNCS/mass_storage.gs6/lun.0/ro" 2>/dev/null
+      add_link mass_storage.gs6 && log "added Mass Storage ($img)"
+      ;;
+    acm)
+      log "SKIP acm: ttyGS-линии заняты вендорными sprdgser; не трогаю во избежание сбоя USB. Используйте существующие /dev/ttyGS* или нативный serial."
+      return 1
+      ;;
+    ecm)
+      mkdir -p "$FUNCS/ecm.usb0" 2>/dev/null
+      [ -e "$FUNCS/ecm.usb0/ifname" ] && echo usb0 > "$FUNCS/ecm.usb0/ifname" 2>/dev/null
+      add_link ecm.usb0 && log "added ECM network (usb0)"
+      ;;
+    ncm)
+      mkdir -p "$FUNCS/ncm.usb0" 2>/dev/null
+      [ -e "$FUNCS/ncm.usb0/ifname" ] && echo usb0 > "$FUNCS/ncm.usb0/ifname" 2>/dev/null
+      add_link ncm.usb0 && log "added NCM network (usb0)"
+      ;;
+    rndis)
+      [ -d "$FUNCS/rndis.gs4" ] || mkdir -p "$FUNCS/rndis.gs4" 2>/dev/null
+      add_link rndis.gs4 && log "added RNDIS network (usb0)"
+      ;;
+    midi)
+      [ -d "$FUNCS/midi.gs5" ] || mkdir -p "$FUNCS/midi.gs5" 2>/dev/null
+      add_link midi.gs5 && log "added MIDI"
+      ;;
+    *) log "unknown function: $1"; return 1 ;;
+  esac
+}
+
+do_apply() {
+  exec >>"$LOG" 2>&1
+  log "=== apply [$*] $(date) ==="
+  # failsafe watchdog: if UDC is not bound in 25s, restore ADB
+  ( sleep 25
+    if [ "$(cat "$G/UDC" 2>/dev/null)" != "$UDC_NAME" ]; then
+      log "watchdog: UDC not bound, restoring ADB"
+      echo none > "$G/UDC" 2>/dev/null; remove_extra; restore_base_links; setprop sys.usb.config adb; sleep 0.5; echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+    fi ) >/dev/null 2>&1 &
+  setprop sys.usb.config usbcustom
+  sleep 0.3
+  echo none > "$G/UDC" 2>/dev/null
+  sleep 0.4
+  remove_extra
+  restore_base_links
+  # parse comma/space separated list
+  for item in $(echo "$*" | tr ',' ' '); do
+    apply_one "$item"
+  done
+  if [ ! -L "$CFG/f5" ]; then
+    log "no extra function linked, restoring ADB"
+    restore_base_links; setprop sys.usb.config adb
+    sleep 0.5
+    echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+    log "=== apply aborted $(date) ==="
+    exit 0
+  fi
+  echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+  rc=$?
+  sleep 1
+  log "bind rc=$rc UDC=$(cat $G/UDC 2>/dev/null) state=$(getprop sys.usb.state)"
+  if [ "$(cat "$G/UDC" 2>/dev/null)" != "$UDC_NAME" ]; then
+    log "bind FAILED, restoring ADB"
+    remove_extra; restore_base_links; setprop sys.usb.config adb; sleep 0.5; echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+    exit 0
+  fi
+  # post-bind setup
+  [ -e /dev/hidg0 ] && chmod 600 /dev/hidg0 2>/dev/null && log "HID device: /dev/hidg0"
+  if echo "$*" | tr ',' ' ' | grep -qwE "ecm|ncm|rndis"; then
+    if ip link show usb0 >/dev/null 2>&1; then
+      ip link set usb0 up 2>/dev/null
+      ip addr add 192.168.42.129/24 dev usb0 2>/dev/null
+      log "net usb0 up: $(ip -brief addr show usb0 2>/dev/null | head -1)"
+    fi
+  fi
+  log "links: $(for l in $(ls $CFG | grep -E '^f[0-9]+$'); do echo -n "$l:$(basename $(readlink $CFG/$l 2>/dev/null)) "; done)"
+  log "=== apply done $(date) ==="
+}
+
+do_native() {
+  # Switch via Android USB service (MTP/PTP/RNDIS/NCM/MIDI + ADB automatically)
+  exec >>"$LOG" 2>&1
+  mode=$1
+  log "=== native mode $mode $(date) ==="
+  ( sleep 20
+    if ! getprop sys.usb.config | grep -q "adb"; then
+      setprop sys.usb.config adb; sleep 0.5; echo "$UDC_NAME" > "$G/UDC" 2>/dev/null
+      log "watchdog: restored adb prop" >> "$LOG"
+    fi ) >/dev/null 2>&1 &
+  case "$mode" in
+    mtp|ptp|rndis|midi|ncm)
+      svc usb setFunctions "$mode" >> "$LOG" 2>&1
+      sleep 2
+      log "after native $mode: config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) UDC=$(cat $G/UDC 2>/dev/null)"
+      ;;
+    *) log "unknown native mode $mode";;
+  esac
+  log "=== native done $(date) ==="
+}
+
+cmd_status() {
+  echo "=== USB gadget ==="
+  echo "sys.usb.config=$(getprop sys.usb.config) state=$(getprop sys.usb.state) configfs=$(getprop sys.usb.configfs) ffs.ready=$(getprop sys.usb.ffs.ready)"
+  echo "UDC: $(cat $G/UDC 2>/dev/null) (ucdc state: $(cat /sys/class/udc/$UDC_NAME/state 2>/dev/null), speed: $(cat /sys/class/udc/$UDC_NAME/current_speed 2>/dev/null))"
+  echo "links:"
+  for l in $(ls "$CFG" 2>/dev/null | grep -E '^f[0-9]+$'); do
+    echo "  $l -> $(readlink "$CFG/$l" 2>/dev/null | sed 's|.*/functions/||')"
+  done
+  echo "functions dirs: $(ls $FUNCS 2>/dev/null | tr '\n' ' ')"
+  echo "extra state:"
+  echo "  HID: $([ -e /dev/hidg0 ] && echo /dev/hidg0 || echo -)"
+  echo "  ACM/ttyGS: $(ls /dev/ttyGS* 2>/dev/null | tr '\n' ' ')"
+  echo "  MassStorage image: $(cat $FUNCS/mass_storage.gs6/lun.0/file 2>/dev/null) ($(ls -lh "$IMG" 2>/dev/null | awk '{print $5}'))"
+  echo "  net usb0: $(ip -brief addr show usb0 2>/dev/null | head -1)"
+  echo "=== host/OTG ==="
+  echo "dumpsys host_connected/state: $(dumpsys usb 2>/dev/null | grep -E 'host_connected=|host_manager|num_connects|sink_power=|configured=' | head -6 | tr '\n' ' ')"
+  echo "connected USB devices (/sys/bus/usb/devices): $(ls /sys/bus/usb/devices 2>/dev/null | grep -E '^[0-9]+-' | tr '\n' ' ')"
+  echo "=== native functions ==="
+  echo "getFunctions: $(svc usb getFunctions 2>/dev/null | tr '\n' ' ')"
+  echo "speed: $(svc usb getUsbSpeed 2>/dev/null)"
+  echo "=== last log ==="; tail -n 12 "$LOG" 2>/dev/null
+}
+
+cmd_host() {
+  echo "=== USB host / OTG ==="
+  echo "role: $(cat /sys/class/usb_role/*/role 2>/dev/null | tr '\n' ' ')"
+  echo "dumpsys: $(dumpsys usb 2>/dev/null | grep -E 'host_connected=|sink_power=|source_power=|configured=|kernel_state=' | tr '\n' ' ')"
+  echo "devices:"
+  for d in /sys/bus/usb/devices/*; do
+    [ -f "$d/idVendor" ] || continue
+    echo "  $(basename $d): $(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null) $(cat $d/manufacturer 2>/dev/null) $(cat $d/product 2>/dev/null)"
+  done
+  echo "tip: подключите устройство через OTG-переходник; для Wi-Fi адаптеров: adapterctl status"
+}
+
+cmd_storage_init() {
+  size=${1:-2048}
+  case "$size" in ''|*[!0-9]*) echo "Использование: usbctl storage init [размер_МБ]"; exit 1;; esac
+  if [ ! -x "$R/usr/sbin/mkfs.vfat" ]; then echo "Ошибка: нет Kali chroot/mkfs.vfat ($R)"; exit 1; fi
+  echo "Создаю образ ${size} МБ (FAT32)..."
+  tmp="$R/root/.usb_share.img"
+  rm -f "$tmp"
+  if [ "$size" -ge 64 ]; then fat=32; else fat=16; fi
+  "$BB" chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "truncate -s ${size}M /root/.usb_share.img && mkfs.vfat -F $fat -n USBSHARE /root/.usb_share.img" 2>&1 | tail -5
+  if [ -f "$tmp" ]; then
+    mv -f "$tmp" "$IMG"
+    sync
+    ls -lh "$IMG"
+    echo "Готово: $IMG. Включить: usbctl mode storage"
+  else
+    echo "Ошибка создания образа"
+  fi
+}
+
+cmd_storage_info() {
+  echo "Образ: $IMG"
+  ls -lh "$IMG" 2>/dev/null || echo "  не создан (usbctl storage init 2048)"
+  echo "Текущий файл в gadget: $(cat $FUNCS/mass_storage.gs6/lun.0/file 2>/dev/null)"
+}
+
+case "$1" in
+  status) cmd_status ;;
+  host) cmd_host ;;
+  reset|adb)
+    ( setsid /data/adb/bin/usbctl _do_reset >/dev/null 2>&1 < /dev/null & )
+    echo "Возвращаю обычный ADB-режим. Через 2-3 сек проверь: usbctl status"
+    ;;
+  mode)
+    shift
+    m=${1:-}
+    [ -n "$m" ] || { echo "Использование: usbctl mode adb|hid|storage|acm|ecm|ncm|rndis|midi|mtp|ptp|ncm|combo"; exit 1; }
+    if [ "$m" = "adb" ]; then
+      ( setsid /data/adb/bin/usbctl _do_reset >/dev/null 2>&1 < /dev/null & )
+      echo "Режим ADB. Проверь: usbctl status"
+    elif [ "$m" = "combo" ]; then
+      shift; list="$*"
+      [ -n "$list" ] || { echo "Использование: usbctl mode combo hid,storage,acm,..."; exit 1; }
+      ( setsid /data/adb/bin/usbctl _do_apply "$list" >/dev/null 2>&1 < /dev/null & )
+      echo "Применяю combo [$list] (USB переподключится, ADB останется). Лог: $LOG"
+    elif [ "$m" = "mtp" ] || [ "$m" = "ptp" ] || [ "$m" = "midi" ] || [ "$m" = "ncm" ] || [ "$m" = "rndis" ]; then
+      ( setsid /data/adb/bin/usbctl _do_native "$m" >/dev/null 2>&1 < /dev/null & )
+      echo "Переключаю нативный режим $m (+ADB). Проверь: usbctl status"
+    elif [ "$m" = "hid" ] || [ "$m" = "storage" ] || [ "$m" = "ecm" ]; then
+      ( setsid /data/adb/bin/usbctl _do_apply "$m" >/dev/null 2>&1 < /dev/null & )
+      echo "Применяю режим $m (USB переподключится, ADB останется). Лог: $LOG"
+    else
+      echo "Неизвестный режим: $m"; exit 1
+    fi
+    ;;
+  storage)
+    shift
+    case "${1:-info}" in
+      init) shift; cmd_storage_init "${1:-2048}" ;;
+      info|status) cmd_storage_info ;;
+      *) echo "Использование: usbctl storage init [МБ] | usbctl storage info";;
+    esac
+    ;;
+  type|key|log)
+    exec /data/adb/bin/badusb "$@"
+    ;;
+  _do_reset) do_reset ;;
+  _do_apply) shift; do_apply "$@" ;;
+  _do_native) shift; do_native "$@" ;;
+  *)
+    echo "usbctl - универсальный USB (RMX3834)"
+    echo "  usbctl status                   состояние gadget/USB/host"
+    echo "  usbctl host                     подключённые OTG-устройства"
+    echo "  usbctl mode adb                 обычный ADB (сброс всех доп. функций)"
+    echo "  usbctl mode hid                 ADB + USB HID клавиатура (BadUSB, /dev/hidg0)"
+    echo "  usbctl mode storage             ADB + Mass Storage (образ /data/adb/usb_share.img)"
+    echo "  usbctl mode acm                 (недоступно: ttyGS заняты вендорным sprdgser)"
+    echo "  usbctl mode ecm                 ADB + USB ECM сеть (usb0, 192.168.42.129/24)"
+    echo "  usbctl mode combo hid,storage,ecm,ncm,rndis,midi  комбинация функций (ADB остаётся)"
+    echo "  usbctl mode mtp|ptp|rndis|ncm|midi   нативный режим Android (+ADB)"
+    echo "  usbctl storage init [МБ]        создать FAT32 образ для режима storage (по умолчанию 2048)"
+    echo "  usbctl storage info             информация об образе"
+    echo "  usbctl type \"текст\" / key ...   печать через HID (после mode hid/combo hid)"
+    echo "  usbctl reset                    аварийный возврат в ADB"
+    ;;
+esac

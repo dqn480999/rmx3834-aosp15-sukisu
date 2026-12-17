@@ -222,6 +222,27 @@ oldapp launch <package>
 oldapp uninstall <package>
 ```
 
+
+### Универсальный USB на лету (`usbctl`)
+`/data/adb/bin/usbctl` переключает USB-режимы без перезагрузки, ADB в кастомных
+режимах сохраняется:
+```sh
+usbctl status
+usbctl mode hid                    # ADB + BadUSB HID клавиатура
+usbctl mode storage                # ADB + Mass Storage (флешка USBSHARE)
+usbctl storage init 2048           # создать/переформатировать FAT32 образ 2 ГБ
+usbctl mode ecm                    # ADB + USB ECM сеть (usb0 192.168.42.129/24)
+usbctl mode combo hid,storage,ecm  # комбинация функций
+usbctl mode mtp|ptp|rndis|ncm|midi # нативный режим Android (+ADB)
+usbctl reset                       # вернуть обычный ADB
+usbctl host                        # данные USB host/OTG
+usbctl type "Hello!"               # печать через HID (после mode hid/combo hid)
+```
+Проверено на лету: storage → combo hid,storage → combo hid,storage,ecm → native mtp →
+reset → combo hid,ecm; ПК видит HID Keyboard, Mass Storage (USBSHARE), CDC ECM.
+ACM serial недоступен (ttyGS заняты вендорными sprdgser; их удаление ломает USB).
+Подробно: docs/usbctl.txt.
+
 ### USB-serial / USB Ethernet / HID / Mass Storage / UVC
 - USB-serial: CH340/CH341, CP210x, FTDI, PL2303, generic usbserial, option (3G/4G-модемы).
 - USB Ethernet (RTL8152/8153, AX8817x/88179, CDC ECM/NCM), USB HID, Mass Storage, UVC-камеры — встроены в ядро.

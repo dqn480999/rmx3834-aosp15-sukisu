@@ -1,0 +1,64 @@
+usbctl — универсальные USB-режимы на лету (RMX3834, AOSP 15, root)
+====================================================================
+Команда: /data/adb/bin/usbctl ...   (лог: /data/local/tmp/usbctl.log)
+
+Переключение режимов происходит на лету, БЕЗ перезагрузки телефона.
+В кастомных режимах ADB остаётся активным (композитное устройство), ПК
+ненадолго переподключает USB и видит новые интерфейсы.
+
+Основные команды:
+  usbctl status                 текущее состояние gadget/USB/сети/узлов
+  usbctl host                   информация о USB host / OTG и подключённых устройствах
+  usbctl mode adb               обычный ADB (+вендорные serial-функции)
+  usbctl mode hid               ADB + USB HID клавиатура (BadUSB, /dev/hidg0)
+  usbctl mode storage           ADB + Mass Storage (флешка /data/adb/usb_share.img)
+  usbctl mode ecm               ADB + USB ECM сеть (usb0, 192.168.42.129/24)
+  usbctl mode combo hid,storage,ecm   комбинация функций (ADB + HID + флешка + сеть)
+  usbctl mode combo hid,storage,ncm   NCM вместо ECM
+  usbctl mode combo hid,storage,rndis RNDIS через вендорную функцию rndis.gs4
+  usbctl mode mtp | ptp | rndis | ncm | midi    нативный режим Android (+ADB)
+  usbctl reset                  аварийный/обычный возврат в ADB-режим
+  usbctl type "текст"           печать через HID (после mode hid / combo hid)
+  usbctl key enter              нажать клавишу (enter/tab/esc/ctrl alt t и т.д.)
+
+Mass Storage (телефон как USB-флешка):
+  usbctl storage init 2048      создать/переформатировать FAT32 образ 2048 МБ
+                                (/data/adb/usb_share.img)
+  usbctl storage info           информация об образе
+  usbctl mode storage           подключить образ как USB-накопитель (метка USBSHARE)
+  На ПК появится диск USBSHARE (Linux: /dev/disk/by-label/USBSHARE); можно
+  копировать файлы. ADB при этом работает. Перед извлечением завершите запись.
+
+USB-сеть (ECM/NCM/RNDIS):
+  Телефон: usb0 = 192.168.42.129/24 (поднимается автоматически в режиме ecm/ncm/rndis).
+  На ПК назначьте интерфейсу USB-сети адрес 192.168.42.1/24, затем можно
+  поднимать сервисы на телефоне (SSH-портал, dnsmasq, bettercap и т.д.).
+  Включайте только ОДНУ сетевую функцию за раз (ecm или ncm или rndis).
+
+HID / BadUSB:
+  usbctl mode hid               включить HID-клавиатуру (ADB остаётся)
+  usbctl type "Hello!"          напечатать текст на подключённом ПК
+  usbctl key gui r              Win+R
+  usbctl mode adb / reset       выключить HID и вернуть обычный ADB
+
+Нативные режимы Android:
+  usbctl mode mtp / ptp / rndis / ncm / midi  переключают через USB-сервис
+  Android (обычно добавляя ADB: mtp,adb / ptp,adb и т.п.).
+  Возврат в обычный ADB из любого режима: usbctl reset.
+
+Что проверено на этом телефоне:
+  - mode storage -> combo hid,storage -> combo hid,storage,ecm -> native mtp
+    -> reset -> combo hid,ecm — всё переключается на лету без перезагрузки,
+    ADB не теряется;
+  - ПК видит HID Keyboard, Mass Storage (USBSHARE), CDC ECM (Communications/
+    Ethernet Networking); usb0 на телефоне UP с 192.168.42.129/24;
+  - ранее проверено: BadUSB печать, MTP+ADB, Mass Storage (/dev/sdc / USBSHARE).
+
+Ограничения:
+  - ACM serial (CDC ACM) не создаётся: ttyGS-линии заняты вендорными
+    sprdgser/vser-функциями; попытка удалить их приводила к сбою USB, поэтому
+    usbctl их не трогает. В системе уже есть /dev/ttyGS0..7 (вендорный serial).
+  - UVC-камера/аудио gadget (UAC2/UVC) в ядре поддерживаются, но требуют
+    отдельной настройки userspace/ALSA/V4L2 и в usbctl пока не включены.
+  - USB-порт один: одновременно быть хостом (OTG) и устройством для ПК нельзя.
+  - OTG-питание ограничено; для HDD/мощных адаптеров нужен powered hub.
